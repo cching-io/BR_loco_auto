@@ -97,10 +97,13 @@ int main(void)
   MX_TIM6_Init();
   /* USER CODE BEGIN 2 */
 
-  for (int i = 0; i < C620_NUM; i++) {
-      //            kp    ki    kd   i_max   out_max
-      PID_Init(&speed_pid[i], 5.0f, 0.0f, 0.0f, 2000.0f, C620_CURRENT_MAX);
-  }
+  //                         kp    ki    kd   i_max   out_max
+  PID_Init(&speed_pid[0], 10.0f, 0.2f, 0.0f, 2000.0f, C620_CURRENT_MAX);
+  PID_Init(&speed_pid[1], 10.0f, 0.2f, 0.0f, 2000.0f, C620_CURRENT_MAX);
+  PID_Init(&speed_pid[2], 10.0f, 0.2f, 0.0f, 2000.0f, C620_CURRENT_MAX);
+  PID_Init(&speed_pid[3], 10.0f, 0.2f, 0.0f, 2000.0f, C620_CURRENT_MAX);
+
+
   if (C620_Init(&hfdcan1) != HAL_OK) {
       Error_Handler();
   }
