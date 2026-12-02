@@ -1,0 +1,115 @@
+/*
+ * c620.c
+ *
+ *  Created on: Dec 2, 2026
+ *      Author: User
+ */
+/*
+ * c620.c - Drive 4 RoboMaster C620 ESCs (M3508 motors) on FDCAN, STM32G474
+ */
+#include "c620.h"
+
+static FDCAN_HandleTypeDef *c620_can;          /* which FDCAN we use */
+static int16_t c620_cmd[C620_NUM];             /* latest current commands */
+volatile C620_Feedback_t c620_fb[C620_NUM];    /* latest feedback */
+
+/* ---------- Init: filter, interrupt, start ---------- */
+HAL_StatusTypeDef C620_Init(FDCAN_HandleTypeDef *hfdcan)
+{
+    c620_can = hfdcan;
+
+    /* 1. Filter: accept only 0x201..0x204 into RX FIFO0 */
+    FDCAN_FilterTypeDef f = {0};
+    f.IdType       = FDCAN_STANDARD_ID;
+    f.FilterIndex  = 0;
+    f.FilterType   = FDCAN_FILTER_RANGE;
+    f.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
+    f.FilterID1    = C620_RX_ID_FIRST;
+    f.FilterID2    = C620_RX_ID_LAST;
+    if (HAL_FDCAN_ConfigFilter(hfdcan, &f) != HAL_OK) return HAL_ERROR;
+
+    /* 2. Reject every frame that doesn't match a filter */
+    if (HAL_FDCAN_ConfigGlobalFilter(hfdcan,
+            FDCAN_REJECT, FDCAN_REJECT,
+            FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) != HAL_OK) return HAL_ERROR;
+
+    /* 3. Interrupt when a new frame lands in FIFO0 */
+    if (HAL_FDCAN_ActivateNotification(hfdcan,
+            FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0) != HAL_OK) return HAL_ERROR;
+
+    /* 4. Start - must be last; filters can only be set before this */
+    return HAL_FDCAN_Start(hfdcan);
+}
+
+/* ---------- Store a command (sent later by C620_SendCurrents) ---------- */
+void C620_SetCurrent(uint8_t esc_id, int32_t current)
+{
+    if (esc_id < 1 || esc_id > C620_NUM) return;
+
+    if (current >  C620_CURRENT_MAX) current =  C620_CURRENT_MAX;
+    if (current < -C620_CURRENT_MAX) current = -C620_CURRENT_MAX;
+
+    c620_cmd[esc_id - 1] = (int16_t)current;
+}
+
+/* ---------- Pack all 4 commands into one 0x200 frame and send ---------- */
+HAL_StatusTypeDef C620_SendCurrents(void)
+{
+    FDCAN_TxHeaderTypeDef h = {0};
+    h.Identifier          = C620_TX_ID;
+    h.IdType              = FDCAN_STANDARD_ID;
+    h.TxFrameType         = FDCAN_DATA_FRAME;
+    h.DataLength          = FDCAN_DLC_BYTES_8;
+    h.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+    h.BitRateSwitch       = FDCAN_BRS_OFF;
+    h.FDFormat            = FDCAN_CLASSIC_CAN;   /* C620 is classic CAN */
+    h.TxEventFifoControl  = FDCAN_NO_TX_EVENTS;
+    h.MessageMarker       = 0;
+
+    /* Byte layout: [ID1 hi][ID1 lo][ID2 hi][ID2 lo][ID3 hi][ID3 lo][ID4 hi][ID4 lo] */
+    uint8_t d[8];
+    for (int i = 0; i < C620_NUM; i++) {
+        uint16_t raw = (uint16_t)c620_cmd[i];
+        d[2 * i]     = (uint8_t)(raw >> 8);    /* high byte first */
+        d[2 * i + 1] = (uint8_t)(raw & 0xFF);
+    }
+
+    /* Don't queue if TX FIFO is full (e.g. bus-off / no ACK) */
+    if (HAL_FDCAN_GetTxFifoFreeLevel(c620_can) == 0) return HAL_BUSY;
+
+    return HAL_FDCAN_AddMessageToTxFifoQ(c620_can, &h, d);
+}
+
+/* ---------- Decode one feedback frame ---------- */
+static void C620_ParseFeedback(uint32_t std_id, const uint8_t *d)
+{
+    if (std_id < C620_RX_ID_FIRST || std_id > C620_RX_ID_LAST) return;
+
+    uint8_t i = (uint8_t)(std_id - C620_RX_ID_FIRST);   /* 0x201 -> 0 */
+
+    c620_fb[i].angle     = (uint16_t)((d[0] << 8) | d[1]);
+    c620_fb[i].speed_rpm = (int16_t) ((d[2] << 8) | d[3]);
+    c620_fb[i].current   = (int16_t) ((d[4] << 8) | d[5]);
+    c620_fb[i].temp      = d[6];
+}
+
+/* ---------- RX interrupt (HAL calls this automatically) ----------
+ * Only one HAL_FDCAN_RxFifo0Callback may exist in the whole project.
+ * If other CAN devices share FDCAN1, move this to one place and route by ID.
+ */
+void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
+{
+    if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0) return;
+
+    FDCAN_RxHeaderTypeDef rh;
+    uint8_t d[8];
+
+    /* Empty the FIFO - several ESC replies may arrive together */
+    while (HAL_FDCAN_GetRxFifoFillLevel(hfdcan, FDCAN_RX_FIFO0) > 0) {
+        if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &rh, d) != HAL_OK) break;
+        if (rh.IdType == FDCAN_STANDARD_ID) {
+            C620_ParseFeedback(rh.Identifier, d);
+        }
+    }
+}
+
