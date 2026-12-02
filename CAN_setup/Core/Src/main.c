@@ -21,7 +21,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "motor.h"
+#include "c620.h"
+#include "pid.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -45,8 +46,8 @@ FDCAN_HandleTypeDef hfdcan1;
 TIM_HandleTypeDef htim6;
 
 /* USER CODE BEGIN PV */
-volatile uint8_t tick_1ms = 0;
-volatile uint32_t tick_count = 0;
+PID_t speed_pid[C620_NUM];
+volatile float target_rpm[C620_NUM] = {0, 0, 0, 0}; // rotor rpm
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -96,11 +97,14 @@ int main(void)
   MX_TIM6_Init();
   /* USER CODE BEGIN 2 */
 
-  if (HAL_TIM_Base_Start_IT(&htim6) != HAL_OK)
-  {
-    Error_Handler();
+  for (int i = 0; i < C620_NUM; i++) {
+      //            kp    ki    kd   i_max   out_max
+      PID_Init(&speed_pid[i], 5.0f, 0.0f, 0.0f, 2000.0f, C620_CURRENT_MAX);
   }
-
+  if (C620_Init(&hfdcan1) != HAL_OK) {
+      Error_Handler();
+  }
+  HAL_TIM_Base_Start_IT(&htim6);   // start LAST
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -110,9 +114,6 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	if (tick_1ms){
-		tick_1ms = 0;
-	}
 
   }
   /* USER CODE END 3 */
@@ -182,7 +183,7 @@ static void MX_FDCAN1_Init(void)
   hfdcan1.Instance = FDCAN1;
   hfdcan1.Init.ClockDivider = FDCAN_CLOCK_DIV1;
   hfdcan1.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
-  hfdcan1.Init.Mode = FDCAN_MODE_EXTERNAL_LOOPBACK;
+  hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
   hfdcan1.Init.AutoRetransmission = ENABLE;
   hfdcan1.Init.TransmitPause = DISABLE;
   hfdcan1.Init.ProtocolException = DISABLE;
@@ -194,7 +195,7 @@ static void MX_FDCAN1_Init(void)
   hfdcan1.Init.DataSyncJumpWidth = 1;
   hfdcan1.Init.DataTimeSeg1 = 1;
   hfdcan1.Init.DataTimeSeg2 = 1;
-  hfdcan1.Init.StdFiltersNbr = 0;
+  hfdcan1.Init.StdFiltersNbr = 1;
   hfdcan1.Init.ExtFiltersNbr = 0;
   hfdcan1.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
   if (HAL_FDCAN_Init(&hfdcan1) != HAL_OK)
@@ -266,10 +267,13 @@ static void MX_GPIO_Init(void)
 /* USER CODE BEGIN 4 */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-  if (htim->Instance == TIM6)   // this callback is shared by ALL timers
-  {
-    tick_1ms = 1;               // raise the flag
-    tick_count++;               // count for testing
+  if (htim->Instance == TIM6) {
+      for (int i = 0; i < C620_NUM; i++) {
+          float out = PID_Calc(&speed_pid[i], target_rpm[i],
+                               c620_fb[i].speed_rpm);
+          C620_SetCurrent(i + 1, (int32_t)out);
+      }
+      C620_SendCurrents();
   }
 }
 /* USER CODE END 4 */
