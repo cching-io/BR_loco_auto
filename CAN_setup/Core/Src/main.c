@@ -48,6 +48,8 @@ TIM_HandleTypeDef htim6;
 /* USER CODE BEGIN PV */
 PID_t speed_pid[C620_NUM];
 volatile float target_rpm[C620_NUM] = {0, 0, 0, 0}; // rotor rpm
+volatile float ramped_rpm[C620_NUM] = {0, 0, 0, 0}; //ramped rpm
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -272,7 +274,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
   if (htim->Instance == TIM6) {
       for (int i = 0; i < C620_NUM; i++) {
-          float out = PID_Calc(&speed_pid[i], target_rpm[i],
+    	  ramped_rpm = Ramp_Calc(target_rpm[i], ramped_rpm[i]);
+          float out = PID_Calc(&speed_pid[i], ramped_rpm[i],
                                c620_fb[i].speed_rpm);
           C620_SetCurrent(i + 1, (int32_t)out);
       }
