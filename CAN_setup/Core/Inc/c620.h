@@ -28,7 +28,7 @@
 #include "main.h"   /* pulls in stm32g4xx_hal.h */
 
 #define C620_NUM            4
-#define C620_CURRENT_MAX    4000      /* +-16384 raw = +-20 A */
+#define C620_CURRENT_MAX    5000      /* +-16384 raw = +-20 A */
 #define C620_TX_ID          0x200      /* commands for ESC IDs 1-4 */
 #define C620_RX_ID_FIRST    0x201      /* feedback from ESC ID 1 */
 #define C620_RX_ID_LAST     0x204      /* feedback from ESC ID 4 */

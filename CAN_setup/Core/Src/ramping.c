@@ -8,12 +8,15 @@
 
 
 float Ramp_Calc(float target , float ramped){
-	if(target - ramped < 0){
-		float diff = RAMP_STEP;
+	float diff = target - ramped;
+
+	if (diff > RAMP_STEP){
+		diff =  RAMP_STEP;
 	}
-	if(target - ramped >= 0){
-		float diff = -RAMP_STEP;
+	else if (diff < -RAMP_STEP){
+		diff = -RAMP_STEP;
 	}
+
 	return ramped + diff;
 }
 
