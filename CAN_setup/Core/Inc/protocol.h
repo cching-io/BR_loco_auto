@@ -31,13 +31,13 @@ typedef struct {
 #define FLAG_Y_EXT   (1u << 2)
 #define FLAG_SKY     (1u << 3)
 #define FLAG_MUSTIKA (1u << 4)
+#define FLAG_SLOW    (1u << 7)   // slow mode: chassis limited to 2000 rpm
 
 #define GROUND_SHIFT 5
 #define LIFT_SHIFT 8
 #define MASK_GROUND  (3u << GROUND_SHIFT)
-//spare 1 bit
 #define MASK_LIFT    (3u << LIFT_SHIFT)
-//spare 6 bits
+//spare 6 bits (10-15)
 
 //state for ground
 #define GROUND_STOP 0b00  //motor off
@@ -45,7 +45,7 @@ typedef struct {
 #define GROUND_DOWN 0b10
 #define GROUND_HOLD 0b11  //motor hold
 
-//stage for lift
+//state for lift
 #define LIFT_STOP 0b00 //motor off
 #define LIFT_UP 0b01
 #define LIFT_DOWN 0b10
@@ -78,7 +78,9 @@ typedef struct {
 #define STATUS_MOTOR2_OK    (1u << 5)
 #define STATUS_MOTOR3_OK    (1u << 6)
 #define STATUS_MOTOR4_OK    (1u << 7)
-/* bits 8-15 spare */
+#define STATUS_SLOW_MODE    (1u << 8)   // STM32 is applying the slow limit
+#define STATUS_IMU_OK       (1u << 9)   // BNO055 initialised and reading
+/* bits 10-15 spare */
 
 /* mechanism state fields (TLM_OFS_MECH), 2 bits each */
 #define MECH_X_EXT_SHIFT    0
@@ -95,7 +97,9 @@ typedef struct {
 #define MECH_STATE_MOVING   2
 #define MECH_STATE_FAULT    3      // includes stall
 
+#ifndef __CDT_PARSER__
 _Static_assert(CMD_OFS_CRC + 2 == CMD_LENGTH, "command layout mismatch");
 _Static_assert(TLM_OFS_CRC + 2 == TLM_LENGTH, "telemetry layout mismatch");
+#endif
 
 #endif /* INC_PROTOCOL_H_ */
