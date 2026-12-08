@@ -1,0 +1,216 @@
+/*
+ * chassis.c - 4-wheel chassis: command -> wheel speeds, braking, position hold
+ */
+#include "chassis.h"
+#include "c620.h"
+#include "pid.h"
+#include "main.h"      // HAL_GetTick, __disable_irq / __enable_irq
+
+/* +1 or -1 per wheel so that a positive speed rolls the robot FORWARD.
+ * TEST EACH WHEEL: send a small positive speed to one wheel and flip its
+ * sign here if it rolls backwards. Order: FL, FR, RL, RR (ESC ID 1..4). */
+static const float wheel_dir[4] = { +1.0f, +1.0f, +1.0f, +1.0f };
+
+/* ---------- shared between main loop and TIM6 interrupt ---------- */
+static volatile uint8_t ch_armed   = 0;
+static volatile uint8_t ch_link_ok = 0;
+static volatile uint8_t ch_slow    = 0;
+static volatile float   ch_cmd_rpm[4];          // rotor rpm, motor direction
+
+/* ---------- used only inside the 1 kHz loop ---------- */
+static PID_t   spd_pid[4];
+static PID_t   pos_pid[4];
+static float   ramped[4];                       // ramped speed target, rotor rpm
+static int32_t hold_pos[4];                     // ticks latched when hold starts
+static uint16_t still_ms = 0;
+static volatile ChassisState_t state = CH_KILLED;
+
+static float absf(float x) { return (x < 0.0f) ? -x : x; }
+
+/* Ramp with two rates: gentle when speeding up, stronger when slowing down */
+static float Ramp_Step(float target, float cur)
+{
+    float diff = target - cur;
+    int slowing = (cur > 0.0f && diff < 0.0f) || (cur < 0.0f && diff > 0.0f);
+    float step = slowing ? DECEL_STEP_RPM : ACCEL_STEP_RPM;
+
+    if (diff >  step) diff =  step;
+    if (diff < -step) diff = -step;
+    return cur + diff;
+}
+
+void Chassis_Init(void)
+{
+    for (int i = 0; i < 4; i++) {
+        PID_Init(&spd_pid[i], SPEED_KP, SPEED_KI, 0.0f, SPEED_IMAX, C620_CURRENT_MAX);
+        PID_Init(&pos_pid[i], POS_KP, 0.0f, 0.0f, 0.0f, POS_OUT_MAX);
+        ramped[i]     = 0.0f;
+        ch_cmd_rpm[i] = 0.0f;
+    }
+    state = CH_KILLED;
+}
+
+/* ---------- main loop ---------- */
+void Chassis_Apply(const Cmd_t *c)
+{
+    /* 1. limit in cm/s: if any wheel is too fast, scale ALL wheels by the
+     *    same factor so the robot keeps its direction (clipping one wheel
+     *    would make it curve) */
+    float cms[4];
+    float limit   = (c->flags & FLAG_SLOW) ? CHASSIS_SLOW_CMS : CHASSIS_MAX_CMS;
+    float biggest = 0.0f;
+
+    for (int i = 0; i < 4; i++) {
+        cms[i] = (float)c->wheel_cms[i];
+        if (absf(cms[i]) > biggest) biggest = absf(cms[i]);
+    }
+    if (biggest > limit) {
+        float scale = limit / biggest;
+        for (int i = 0; i < 4; i++) cms[i] *= scale;
+    }
+
+    /* 2. the one conversion: cm/s -> rotor rpm, in motor direction */
+    float rpm[4];
+    for (int i = 0; i < 4; i++)
+        rpm[i] = cms[i] * CMS_TO_ROTOR_RPM * wheel_dir[i];
+
+    /* write all 4 at once so the 1 kHz loop never sees a half-new set */
+    __disable_irq();
+    for (int i = 0; i < 4; i++) ch_cmd_rpm[i] = rpm[i];
+    ch_armed = (c->flags & FLAG_ARMED) ? 1 : 0;
+    ch_slow  = (c->flags & FLAG_SLOW)  ? 1 : 0;
+    __enable_irq();
+}
+
+void Chassis_Task(uint32_t last_cmd_tick)
+{
+    ch_link_ok = (HAL_GetTick() - last_cmd_tick) < LINK_TIMEOUT_MS;
+}
+
+/* ---------- TIM6, every 1 ms ---------- */
+void Chassis_Update1kHz(void)
+{
+    float meas[4];
+    for (int i = 0; i < 4; i++) meas[i] = (float)c620_fb[i].speed_rpm;
+
+    /* KILLED: zero current, wheels coast, forget everything */
+    if (!ch_armed) {
+        for (int i = 0; i < 4; i++) {
+            PID_Reset(&spd_pid[i]);
+            PID_Reset(&pos_pid[i]);
+            C620_SetCurrent(i + 1, 0);
+        }
+        state    = CH_KILLED;
+        still_ms = 0;
+        C620_SendCurrents();
+        return;
+    }
+
+    /* just armed: start the ramp from the real speed (no jerk) */
+    if (state == CH_KILLED) {
+        for (int i = 0; i < 4; i++) ramped[i] = meas[i];
+        state = CH_BRAKING;
+    }
+
+    /* targets: 0 when the link is lost */
+    float tgt[4];
+    int any_cmd = 0;
+    for (int i = 0; i < 4; i++) {
+        tgt[i] = ch_link_ok ? ch_cmd_rpm[i] : 0.0f;
+        if (tgt[i] != 0.0f) any_cmd = 1;
+    }
+
+    /* state changes */
+    if (any_cmd) {
+        if (state == CH_HOLDING) {                       // leave hold smoothly
+            for (int i = 0; i < 4; i++) {
+                PID_Reset(&pos_pid[i]);
+                ramped[i] = meas[i];
+            }
+        }
+        state    = CH_DRIVING;
+        still_ms = 0;
+    } else {
+        if (state == CH_DRIVING) state = CH_BRAKING;
+
+        if (state == CH_BRAKING) {
+            int stopped = 1;
+            for (int i = 0; i < 4; i++)
+                if (absf(meas[i]) > HOLD_SPEED_RPM || absf(ramped[i]) > HOLD_SPEED_RPM)
+                    stopped = 0;
+
+            still_ms = stopped ? (uint16_t)(still_ms + 1) : 0;
+
+            if (still_ms >= HOLD_DELAY_MS) {             // start holding here
+                for (int i = 0; i < 4; i++) {
+                    hold_pos[i] = c620_fb[i].total_ticks;
+                    PID_Reset(&pos_pid[i]);
+                    ramped[i] = 0.0f;
+                }
+                state = CH_HOLDING;
+            }
+        }
+    }
+
+    /* per wheel: speed target -> speed PID -> current */
+    for (int i = 0; i < 4; i++) {
+        float spd_target;
+
+        if (state == CH_HOLDING) {
+            int32_t err = hold_pos[i] - c620_fb[i].total_ticks;
+            if (err > -HOLD_DEADBAND_TICKS && err < HOLD_DEADBAND_TICKS) {
+                spd_target = 0.0f;                       // close enough: just resist
+                PID_Reset(&pos_pid[i]);
+            } else {
+                spd_target = PID_Calc(&pos_pid[i], (float)err, 0.0f);
+            }
+        } else {
+            ramped[i]  = Ramp_Step(tgt[i], ramped[i]);
+            spd_target = ramped[i];
+        }
+
+        float out = PID_Calc(&spd_pid[i], spd_target, meas[i]);
+        C620_SetCurrent(i + 1, (int32_t)out);
+    }
+    C620_SendCurrents();
+}
+
+/* ---------- telemetry getters (main loop) ---------- */
+int16_t Chassis_GetWheelCms(int i)
+{
+    float cms = (float)c620_fb[i].speed_rpm * wheel_dir[i] * ROTOR_RPM_TO_CMS;
+    return (int16_t)(cms + (cms >= 0.0f ? 0.5f : -0.5f));   // round
+}
+
+int32_t Chassis_GetWheelPosMm(int i)
+{
+    float mm = (float)c620_fb[i].total_ticks * wheel_dir[i] * MM_PER_TICK;
+    return (int32_t)mm;
+}
+
+uint16_t Chassis_GetStatus(void)
+{
+    uint16_t s = 0;
+    uint32_t now = HAL_GetTick();
+
+    if (ch_armed)    s |= STATUS_ARMED;
+    if (!ch_link_ok) s |= STATUS_CMD_TIMEOUT;
+    if (ch_slow)     s |= STATUS_SLOW_MODE;
+    for (int i = 0; i < 4; i++)
+        if (now - c620_fb[i].last_rx_tick < MOTOR_ONLINE_MS)
+            s |= (uint16_t)(STATUS_MOTOR1_OK << i);
+    return s;
+}
+
+uint8_t Chassis_GetMaxTemp(void)
+{
+    uint8_t t = 0;
+    for (int i = 0; i < 4; i++)
+        if (c620_fb[i].temp > t) t = c620_fb[i].temp;
+    return t;
+}
+
+ChassisState_t Chassis_GetState(void)
+{
+    return state;
+}
