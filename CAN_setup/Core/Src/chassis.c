@@ -8,8 +8,13 @@
 
 /* +1 or -1 per wheel so that a positive speed rolls the robot FORWARD.
  * TEST EACH WHEEL: send a small positive speed to one wheel and flip its
- * sign here if it rolls backwards. Order: FL, FR, RL, RR (ESC ID 1..4). */
-static const float wheel_dir[4] = { +1.0f, +1.0f, +1.0f, +1.0f };
+ * sign here if it rolls backwards. Order: FL, FR, RL, RR (wheel position). */
+static const float wheel_dir[4] = { +1.0f, -1.0f, +1.0f, -1.0f };
+
+/* Which C620 ESC ID drives each wheel, order FL, FR, RL, RR.
+ * If an ESC is moved or replaced, change only this table. */
+static const uint8_t wheel_esc[4] = { 2, 1, 3, 4 };
+#define FB(i) c620_fb[wheel_esc[i] - 1]      /* feedback of wheel i */
 
 /* ---------- shared between main loop and TIM6 interrupt ---------- */
 static volatile uint8_t ch_armed   = 0;
@@ -91,14 +96,14 @@ void Chassis_Task(uint32_t last_cmd_tick)
 void Chassis_Update1kHz(void)
 {
     float meas[4];
-    for (int i = 0; i < 4; i++) meas[i] = (float)c620_fb[i].speed_rpm;
+    for (int i = 0; i < 4; i++) meas[i] = (float)FB(i).speed_rpm;
 
     /* KILLED: zero current, wheels coast, forget everything */
     if (!ch_armed) {
         for (int i = 0; i < 4; i++) {
             PID_Reset(&spd_pid[i]);
             PID_Reset(&pos_pid[i]);
-            C620_SetCurrent(i + 1, 0);
+            C620_SetCurrent(wheel_esc[i], 0);
         }
         state    = CH_KILLED;
         still_ms = 0;
@@ -143,7 +148,7 @@ void Chassis_Update1kHz(void)
 
             if (still_ms >= HOLD_DELAY_MS) {             // start holding here
                 for (int i = 0; i < 4; i++) {
-                    hold_pos[i] = c620_fb[i].total_ticks;
+                    hold_pos[i] = FB(i).total_ticks;
                     PID_Reset(&pos_pid[i]);
                     ramped[i] = 0.0f;
                 }
@@ -157,7 +162,7 @@ void Chassis_Update1kHz(void)
         float spd_target;
 
         if (state == CH_HOLDING) {
-            int32_t err = hold_pos[i] - c620_fb[i].total_ticks;
+            int32_t err = hold_pos[i] - FB(i).total_ticks;
             if (err > -HOLD_DEADBAND_TICKS && err < HOLD_DEADBAND_TICKS) {
                 spd_target = 0.0f;                       // close enough: just resist
                 PID_Reset(&pos_pid[i]);
@@ -170,7 +175,7 @@ void Chassis_Update1kHz(void)
         }
 
         float out = PID_Calc(&spd_pid[i], spd_target, meas[i]);
-        C620_SetCurrent(i + 1, (int32_t)out);
+        C620_SetCurrent(wheel_esc[i], (int32_t)out);
     }
     C620_SendCurrents();
 }
@@ -178,13 +183,13 @@ void Chassis_Update1kHz(void)
 /* ---------- telemetry getters (main loop) ---------- */
 int16_t Chassis_GetWheelCms(int i)
 {
-    float cms = (float)c620_fb[i].speed_rpm * wheel_dir[i] * ROTOR_RPM_TO_CMS;
+    float cms = (float)FB(i).speed_rpm * wheel_dir[i] * ROTOR_RPM_TO_CMS;
     return (int16_t)(cms + (cms >= 0.0f ? 0.5f : -0.5f));   // round
 }
 
 int32_t Chassis_GetWheelPosMm(int i)
 {
-    float mm = (float)c620_fb[i].total_ticks * wheel_dir[i] * MM_PER_TICK;
+    float mm = (float)FB(i).total_ticks * wheel_dir[i] * MM_PER_TICK;
     return (int32_t)mm;
 }
 
@@ -197,7 +202,7 @@ uint16_t Chassis_GetStatus(void)
     if (!ch_link_ok) s |= STATUS_CMD_TIMEOUT;
     if (ch_slow)     s |= STATUS_SLOW_MODE;
     for (int i = 0; i < 4; i++)
-        if (now - c620_fb[i].last_rx_tick < MOTOR_ONLINE_MS)
+        if (now - FB(i).last_rx_tick < MOTOR_ONLINE_MS)
             s |= (uint16_t)(STATUS_MOTOR1_OK << i);
     return s;
 }
@@ -206,7 +211,7 @@ uint8_t Chassis_GetMaxTemp(void)
 {
     uint8_t t = 0;
     for (int i = 0; i < 4; i++)
-        if (c620_fb[i].temp > t) t = c620_fb[i].temp;
+        if (FB(i).temp > t) t = FB(i).temp;
     return t;
 }
 

@@ -24,7 +24,7 @@
 #include "main.h"
 #include <stdint.h>
 
-#define BNO055_I2C_ADDR    (0x28 << 1)  /* ADR pin low (default); 0x29 if ADR high. HAL wants it shifted */
+#define BNO055_I2C_ADDR    (0x29 << 1)  /* ADR pin low (default); 0x29 if ADR high. HAL wants it shifted */
 #define BNO055_PERIOD_MS   10           /* fused data updates at 100 Hz */
 #define BNO055_YAW_SIGN    (-1)         /* chip heading grows clockwise -> negate for CCW-positive */
 #define BNO055_RATE_SIGN   (+1)         /* gyro Z is already CCW-positive when mounted flat, chip up */

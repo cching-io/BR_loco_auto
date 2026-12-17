@@ -8,6 +8,9 @@
  */
 #include "uart.h"
 #include "crc16.h"
+#include "chassis.h"
+#include "c620.h"
+#include "bno055.h"
 #include <string.h>
 
 #define TLM_PERIOD_MS  20          // 50 Hz telemetry
@@ -68,7 +71,6 @@ static int16_t get_i16(const uint8_t *p)
 }
 
 /* ---------- telemetry ---------- */
-/* Dummy values for now (step B). Replace field by field with real data. */
 static void Tlm_Build(uint8_t *buf)
 {
     memset(buf, 0, TLM_LENGTH);
@@ -78,17 +80,21 @@ static void Tlm_Build(uint8_t *buf)
     buf[TLM_OFS_SEQ]     = tlm_seq++;
     buf[TLM_OFS_ACK]     = ack_seq;
 
-    put_u16(&buf[TLM_OFS_STATUS], 0);
+    uint16_t status = Chassis_GetStatus();   // armed, timeout, slow, motors online
+    if (C620_IsBusOff())    status |= STATUS_CAN_BUSOFF;
+    if (C620_BusOffFault()) status |= STATUS_FAULT;
+    if (BNO055_IsOk())      status |= STATUS_IMU_OK;
+    put_u16(&buf[TLM_OFS_STATUS], status);
 
     for (int i = 0; i < 4; i++) {
-        put_i16(&buf[TLM_OFS_WHEEL_SPD + 2 * i], (int16_t)(100 * (i + 1)));    // 100..400
-        put_i32(&buf[TLM_OFS_WHEEL_POS + 4 * i], (int32_t)(1000 * (i + 1)));  // 1000..4000
+        put_i16(&buf[TLM_OFS_WHEEL_SPD + 2 * i], Chassis_GetWheelCms(i));
+        put_i32(&buf[TLM_OFS_WHEEL_POS + 4 * i], Chassis_GetWheelPosMm(i));
     }
 
-    put_i16(&buf[TLM_OFS_YAW], 1234);         // = 12.34 deg
-    put_i16(&buf[TLM_OFS_YAW_RATE], -56);     // = -5.6 deg/s
-    buf[TLM_OFS_MAX_TEMP] = 35;
-    put_u16(&buf[TLM_OFS_MECH], 0);
+    put_i16(&buf[TLM_OFS_YAW], BNO055_GetYaw_cdeg());
+    put_i16(&buf[TLM_OFS_YAW_RATE], BNO055_GetYawRate_ddps());
+    buf[TLM_OFS_MAX_TEMP] = Chassis_GetMaxTemp();
+    put_u16(&buf[TLM_OFS_MECH], 0);           // no mechanisms on this board yet
     buf[TLM_OFS_BAD_COUNT] = bad_count;
 
     put_u16(&buf[TLM_OFS_CRC], Crc16(buf, TLM_OFS_CRC));   // CRC over bytes 0..37

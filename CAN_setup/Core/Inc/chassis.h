@@ -1,7 +1,8 @@
 /*
  * chassis.h - 4-wheel chassis: command -> wheel speeds, braking, position hold
  *
- * Wheel index i = 0..3 = FL, FR, RL, RR = C620 ESC ID i+1.
+ * Wheel index i = 0..3 = FL, FR, RL, RR. Which ESC ID drives each wheel is
+ * set by wheel_esc[] in chassis.c.
  *
  * States:
  *   KILLED   armed bit = 0            -> 0 current, wheels coast
