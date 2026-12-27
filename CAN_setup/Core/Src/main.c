@@ -117,7 +117,7 @@ int main(void)
       Error_Handler();                 // CAN is essential
   }
   Chassis_Init();
-  BNO055_Init(&hi2c1);                 // ~1 s; if it fails, telemetry just shows IMU not OK
+  BNO055_Init(&hi2c1, IMU_I2C_ADDR, IMU_YAW_SIGN, IMU_RATE_SIGN);   // ~1 s; if it fails, telemetry just shows IMU not OK
   Uart_Init(&huart3);
   HAL_TIM_Base_Start_IT(&htim6);       // start LAST: control loop begins here
 

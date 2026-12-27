@@ -12,7 +12,8 @@
 static const float wheel_dir[4] = { +1.0f, -1.0f, +1.0f, -1.0f };
 
 /* Which C620 ESC ID drives each wheel, order FL, FR, RL, RR.
- * If an ESC is moved or replaced, change only this table. */
+ * If an ESC is moved or replaced, change only this table.
+ * Allowed IDs: 1..8, each used once. */
 static const uint8_t wheel_esc[4] = { 2, 1, 3, 4 };
 #define FB(i) c620_fb[wheel_esc[i] - 1]      /* feedback of wheel i */
 
@@ -29,8 +30,27 @@ static float   ramped[4];                       // ramped speed target, rotor rp
 static int32_t hold_pos[4];                     // ticks latched when hold starts
 static uint16_t still_ms = 0;
 static volatile ChassisState_t state = CH_KILLED;
+static volatile uint8_t motor_fault = 0;        // a motor went offline while armed; cleared by disarming
 
 static float absf(float x) { return (x < 0.0f) ? -x : x; }
+
+/* Signed difference: the feedback may be newer than our reading of the clock */
+static int Motor_Online(int i)
+{
+    return (int32_t)(HAL_GetTick() - FB(i).last_rx_tick) < MOTOR_ONLINE_MS;
+}
+
+/* Zero current on all wheels (they coast) and forget the PID history */
+static void Release_Wheels(void)
+{
+    for (int i = 0; i < 4; i++) {
+        PID_Reset(&spd_pid[i]);
+        PID_Reset(&pos_pid[i]);
+        C620_SetCurrent(wheel_esc[i], 0);
+    }
+    still_ms = 0;
+    C620_SendCurrents();
+}
 
 /* Ramp with two rates: gentle when speeding up, stronger when slowing down */
 static float Ramp_Step(float target, float cur)
@@ -47,7 +67,7 @@ static float Ramp_Step(float target, float cur)
 void Chassis_Init(void)
 {
     for (int i = 0; i < 4; i++) {
-        PID_Init(&spd_pid[i], SPEED_KP, SPEED_KI, 0.0f, SPEED_IMAX, C620_CURRENT_MAX);
+        PID_Init(&spd_pid[i], SPEED_KP, SPEED_KI, 0.0f, SPEED_IMAX, CHASSIS_CURRENT_MAX);
         PID_Init(&pos_pid[i], POS_KP, 0.0f, 0.0f, 0.0f, POS_OUT_MAX);
         ramped[i]     = 0.0f;
         ch_cmd_rpm[i] = 0.0f;
@@ -100,14 +120,19 @@ void Chassis_Update1kHz(void)
 
     /* KILLED: zero current, wheels coast, forget everything */
     if (!ch_armed) {
-        for (int i = 0; i < 4; i++) {
-            PID_Reset(&spd_pid[i]);
-            PID_Reset(&pos_pid[i]);
-            C620_SetCurrent(wheel_esc[i], 0);
-        }
-        state    = CH_KILLED;
-        still_ms = 0;
-        C620_SendCurrents();
+        state       = CH_KILLED;
+        motor_fault = 0;
+        Release_Wheels();
+        return;
+    }
+
+    /* FAULT: a motor stopped replying, so its speed is unknown. Coast, and stay
+     * here until disarmed so the robot can't start moving again by itself. */
+    for (int i = 0; i < 4; i++)
+        if (!Motor_Online(i)) motor_fault = 1;
+    if (motor_fault) {
+        state = CH_FAULT;
+        Release_Wheels();
         return;
     }
 
@@ -196,13 +221,13 @@ int32_t Chassis_GetWheelPosMm(int i)
 uint16_t Chassis_GetStatus(void)
 {
     uint16_t s = 0;
-    uint32_t now = HAL_GetTick();
 
     if (ch_armed)    s |= STATUS_ARMED;
     if (!ch_link_ok) s |= STATUS_CMD_TIMEOUT;
     if (ch_slow)     s |= STATUS_SLOW_MODE;
+    if (motor_fault) s |= STATUS_FAULT;
     for (int i = 0; i < 4; i++)
-        if (now - FB(i).last_rx_tick < MOTOR_ONLINE_MS)
+        if (Motor_Online(i))
             s |= (uint16_t)(STATUS_MOTOR1_OK << i);
     return s;
 }

@@ -24,7 +24,14 @@
 #define MODE_IMU         0x08   /* gyro + accel fusion, 100 Hz */
 #define LSB_PER_DEG      16     /* Euler angles and gyro: 16 LSB = 1 deg (or 1 deg/s) */
 
+#define MODE_CHECK_READS 10     /* check the operating mode every 10 reads (100 ms) */
+
 static I2C_HandleTypeDef *imu_i2c = NULL;
+static uint16_t imu_addr   = 0;     /* shifted left by 1, as HAL wants it */
+static int8_t   yaw_sgn    = 1;
+static int8_t   rate_sgn   = 1;
+static uint8_t  configured = 0;     /* 1 once Init has succeeded */
+static uint8_t  mode_count = 0;
 static uint8_t  imu_ok     = 0;
 static uint8_t  fail_count = 0;
 static uint8_t  calib      = 0;
@@ -36,12 +43,12 @@ static int16_t  rate_ddps  = 0;
 
 static HAL_StatusTypeDef wr(uint8_t reg, uint8_t val)
 {
-    return HAL_I2C_Mem_Write(imu_i2c, BNO055_I2C_ADDR, reg, I2C_MEMADD_SIZE_8BIT, &val, 1, 10);
+    return HAL_I2C_Mem_Write(imu_i2c, imu_addr, reg, I2C_MEMADD_SIZE_8BIT, &val, 1, 10);
 }
 
 static HAL_StatusTypeDef rd(uint8_t reg, uint8_t *buf, uint16_t n)
 {
-    return HAL_I2C_Mem_Read(imu_i2c, BNO055_I2C_ADDR, reg, I2C_MEMADD_SIZE_8BIT, buf, n, 5);
+    return HAL_I2C_Mem_Read(imu_i2c, imu_addr, reg, I2C_MEMADD_SIZE_8BIT, buf, n, 5);
 }
 
 /* The chip ignores I2C for ~650 ms after power-up or reset: keep asking */
@@ -55,10 +62,15 @@ static uint8_t wait_for_chip(uint16_t max_ms)
     return 0;
 }
 
-HAL_StatusTypeDef BNO055_Init(I2C_HandleTypeDef *hi2c)
+HAL_StatusTypeDef BNO055_Init(I2C_HandleTypeDef *hi2c, uint8_t addr_7bit,
+                              int8_t yaw_sign, int8_t rate_sign)
 {
-    imu_i2c = hi2c;
-    imu_ok  = 0;
+    imu_i2c    = hi2c;
+    imu_addr   = (uint16_t)(addr_7bit << 1);
+    yaw_sgn    = yaw_sign;
+    rate_sgn   = rate_sign;
+    imu_ok     = 0;
+    configured = 0;
 
     if (!wait_for_chip(1000)) return HAL_ERROR;          /* not found: check wiring/address */
 
@@ -80,14 +92,21 @@ HAL_StatusTypeDef BNO055_Init(I2C_HandleTypeDef *hi2c)
     HAL_Delay(20);                                       /* mode switch from CONFIG: 7 ms */
     if (st != HAL_OK) return HAL_ERROR;
 
-    imu_ok    = 1;
-    last_read = HAL_GetTick();
+    configured = 1;
+    imu_ok     = 1;
+    last_read  = HAL_GetTick();
     return HAL_OK;
+}
+
+static void read_failed(void)
+{
+    if (fail_count < 255) fail_count++;
+    if (fail_count >= 10) imu_ok = 0;                    /* ~100 ms of failures */
 }
 
 void BNO055_Task(void)
 {
-    if (imu_i2c == NULL) return;                         /* Init never called */
+    if (!configured) return;                             /* Init not called, or it failed */
 
     uint32_t now = HAL_GetTick();
     if (now - last_read < BNO055_PERIOD_MS) return;
@@ -96,9 +115,23 @@ void BNO055_Task(void)
     /* one burst: gyro X,Y,Z (6 bytes) + heading (2 bytes), ~0.25 ms at 400 kHz */
     uint8_t b[8];
     if (rd(REG_GYR_X_LSB, b, 8) != HAL_OK) {
-        if (fail_count < 255) fail_count++;
-        if (fail_count >= 10) imu_ok = 0;                /* ~100 ms of failures */
+        read_failed();
         return;
+    }
+
+    /* A chip that has reset answers normally but is back in CONFIG mode, where
+     * yaw is not calculated. Only report OK while it is really in fusion mode. */
+    if (!imu_ok || ++mode_count >= MODE_CHECK_READS) {
+        uint8_t mode;
+        mode_count = 0;
+        if (rd(REG_OPR_MODE, &mode, 1) != HAL_OK) {
+            read_failed();
+            return;
+        }
+        if ((mode & 0x0F) != MODE_IMU) {
+            imu_ok = 0;                                  /* stays 0 until the STM32 restarts */
+            return;
+        }
     }
     fail_count = 0;
     imu_ok     = 1;
@@ -106,8 +139,8 @@ void BNO055_Task(void)
     int16_t  gyr_z   = (int16_t)(b[4] | (b[5] << 8));    /* 16 LSB = 1 deg/s */
     uint16_t heading = (uint16_t)(b[6] | (b[7] << 8));   /* 0..5760 = 0..360 deg, clockwise */
 
-    raw_cdeg  = BNO055_YAW_SIGN * ((int32_t)heading * 100 / LSB_PER_DEG);
-    rate_ddps = (int16_t)(BNO055_RATE_SIGN * ((int32_t)gyr_z * 10 / LSB_PER_DEG));
+    raw_cdeg  = yaw_sgn * ((int32_t)heading * 100 / LSB_PER_DEG);
+    rate_ddps = (int16_t)(rate_sgn * ((int32_t)gyr_z * 10 / LSB_PER_DEG));
 
     /* calibration status changes slowly: read it about once a second */
     if (++read_count >= 100) {
