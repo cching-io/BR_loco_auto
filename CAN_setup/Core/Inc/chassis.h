@@ -5,11 +5,13 @@
  * set by wheel_esc[] in chassis.c.
  *
  * States:
- *   KILLED   armed bit = 0            -> 0 current, wheels coast
+ *   STOPPING disarmed or motor lost   -> brake to 0 with every motor that still
+ *            replies, then cut the current (at the latest after STOP_TIMEOUT_MS)
+ *   KILLED   disarmed and stopped     -> 0 current, wheels turn freely
  *   DRIVING  any wheel target != 0    -> ramp (accel/decel) -> speed PID
  *   BRAKING  all targets 0, moving    -> fast decel ramp to 0 -> speed PID
  *   HOLDING  stopped for HOLD_DELAY   -> position PID -> speed PID
- *   FAULT    a motor stopped replying -> 0 current, wheels coast, until disarmed
+ *   FAULT    stopped after motor loss -> 0 current until disarmed
  * Link lost (no command for LINK_TIMEOUT_MS) = all targets 0 -> brake, then hold.
  * Speed limit: CHASSIS_MAX_CMS, or CHASSIS_SLOW_CMS when FLAG_SLOW is set; if a
  * command is faster, all 4 wheels are scaled down together (direction kept).
@@ -43,6 +45,8 @@
 #define DECEL_STEP_RPM      30.0f     // rotor rpm per 1 ms when slowing down (braking)
 #define LINK_TIMEOUT_MS     250       // no new command for this long -> targets 0
 
+#define STOP_TIMEOUT_MS     1000      // disarm / motor lost: cut the current after this, even if still moving
+
 #define HOLD_SPEED_RPM      20.0f     // "stopped" if every wheel is slower than this
 #define HOLD_DELAY_MS       100       // ...for this long -> start holding
 #define HOLD_DEADBAND_TICKS 200       // ignore position error smaller than this (gear slack)
@@ -61,7 +65,7 @@
 #define IMU_YAW_SIGN        (-1)      // chip heading grows clockwise -> negate for CCW-positive
 #define IMU_RATE_SIGN       (+1)      // gyro Z is already CCW-positive when mounted flat, chip up
 
-typedef enum { CH_KILLED = 0, CH_DRIVING, CH_BRAKING, CH_HOLDING, CH_FAULT } ChassisState_t;
+typedef enum { CH_KILLED = 0, CH_DRIVING, CH_BRAKING, CH_HOLDING, CH_FAULT, CH_STOPPING } ChassisState_t;
 
 void    Chassis_Init(void);
 void    Chassis_Apply(const Cmd_t *c);           // main loop: new command

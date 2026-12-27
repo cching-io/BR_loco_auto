@@ -29,6 +29,8 @@ static PID_t   pos_pid[4];
 static float   ramped[4];                       // ramped speed target, rotor rpm
 static int32_t hold_pos[4];                     // ticks latched when hold starts
 static uint16_t still_ms = 0;
+static uint16_t stop_ms  = 0;                   // time spent in CH_STOPPING
+static uint8_t  stop_drop[4];                   // 1 = wheel went silent during this stop, not braked
 static volatile ChassisState_t state = CH_KILLED;
 static volatile uint8_t motor_fault = 0;        // a motor went offline while armed; cleared by disarming
 
@@ -50,6 +52,32 @@ static void Release_Wheels(void)
     }
     still_ms = 0;
     C620_SendCurrents();
+}
+
+static float Ramp_Step(float target, float cur);
+
+/* One tick of braking to 0. A wheel that stops replying gets 0 current for the
+ * rest of the stop (its speed is unknown); the others keep braking.
+ * Returns 1 when the current should be cut: stopped, too long, or no motor left. */
+static int Stop_Step(const float *meas)
+{
+    int stopped = 1, braking = 0;
+
+    for (int i = 0; i < 4; i++) {
+        if (!Motor_Online(i)) stop_drop[i] = 1;
+        if (stop_drop[i]) {
+            PID_Reset(&spd_pid[i]);
+            C620_SetCurrent(wheel_esc[i], 0);
+            continue;
+        }
+        braking   = 1;
+        ramped[i] = Ramp_Step(0.0f, ramped[i]);
+        C620_SetCurrent(wheel_esc[i], (int32_t)PID_Calc(&spd_pid[i], ramped[i], meas[i]));
+        if (absf(meas[i]) > HOLD_SPEED_RPM || absf(ramped[i]) > HOLD_SPEED_RPM) stopped = 0;
+    }
+    still_ms = stopped ? (uint16_t)(still_ms + 1) : 0;
+    stop_ms++;
+    return !braking || still_ms >= HOLD_DELAY_MS || stop_ms >= STOP_TIMEOUT_MS;
 }
 
 /* Ramp with two rates: gentle when speeding up, stronger when slowing down */
@@ -118,28 +146,45 @@ void Chassis_Update1kHz(void)
     float meas[4];
     for (int i = 0; i < 4; i++) meas[i] = (float)FB(i).speed_rpm;
 
-    /* KILLED: zero current, wheels coast, forget everything */
+    /* A motor that stops replying while armed is a fault. It stays set until
+     * disarmed, so the robot can't start moving again by itself. */
     if (!ch_armed) {
-        state       = CH_KILLED;
         motor_fault = 0;
-        Release_Wheels();
+    } else {
+        for (int i = 0; i < 4; i++)
+            if (!Motor_Online(i)) motor_fault = 1;
+    }
+
+    /* Disarmed or fault: brake first, then cut the current */
+    if (!ch_armed || motor_fault) {
+        int cut = (state == CH_KILLED || state == CH_FAULT);     // already off: stay off
+
+        if (!cut) {
+            if (state != CH_STOPPING) {                          // start braking from the real speed
+                for (int i = 0; i < 4; i++) {
+                    ramped[i]    = meas[i];
+                    stop_drop[i] = 0;
+                }
+                still_ms = 0;
+                stop_ms  = 0;
+                state    = CH_STOPPING;
+            }
+            cut = Stop_Step(meas);
+        }
+        if (cut) {
+            state = ch_armed ? CH_FAULT : CH_KILLED;
+            Release_Wheels();                                    // 0 current, sends the frame
+        } else {
+            C620_SendCurrents();
+        }
         return;
     }
 
-    /* FAULT: a motor stopped replying, so its speed is unknown. Coast, and stay
-     * here until disarmed so the robot can't start moving again by itself. */
-    for (int i = 0; i < 4; i++)
-        if (!Motor_Online(i)) motor_fault = 1;
-    if (motor_fault) {
-        state = CH_FAULT;
-        Release_Wheels();
-        return;
-    }
-
-    /* just armed: start the ramp from the real speed (no jerk) */
-    if (state == CH_KILLED) {
+    /* just armed (or armed again while stopping): ramp from the real speed (no jerk) */
+    if (state == CH_KILLED || state == CH_STOPPING) {
         for (int i = 0; i < 4; i++) ramped[i] = meas[i];
-        state = CH_BRAKING;
+        still_ms = 0;
+        state    = CH_BRAKING;
     }
 
     /* targets: 0 when the link is lost */
