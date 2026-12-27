@@ -8,7 +8,7 @@
 #ifndef INC_RAMPING_H_
 #define INC_RAMPING_H_
 
-#define RAMP_STEP 100.0f
+#define RAMP_STEP 10.0f
 
 float Ramp_Calc(float target, float ramped);
 
