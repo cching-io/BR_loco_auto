@@ -26,6 +26,7 @@
 #include "chassis.h"
 #include "uart.h"
 #include "bno055.h"
+#include "mechanism.h"
 
 /* USER CODE END Includes */
 
@@ -113,6 +114,9 @@ int main(void)
   /* USER CODE BEGIN 2 */
 
 
+  if (Mechanism_Init(&hfdcan1) != HAL_OK) {   // before C620_Init: that one starts CAN
+      Error_Handler();
+  }
   if (C620_Init(&hfdcan1) != HAL_OK) {
       Error_Handler();                 // CAN is essential
   }
@@ -135,8 +139,10 @@ int main(void)
 	Cmd_t c;
 	if (Uart_GetCommand(&c)) {
 	     Chassis_Apply(&c);                // new command -> wheel targets
+	     Mechanism_Apply(&c);              // same command -> climb
 	 }
 	Chassis_Task(Uart_LastCmdTick());     // 250 ms link timeout
+	Mechanism_Update(Uart_LastCmdTick()); // climb control and safety
 	C620_Task();                          // CAN bus-off recovery
 	BNO055_Task();                        // read IMU every 10 ms
   }
