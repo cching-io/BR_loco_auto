@@ -263,7 +263,7 @@ This decodes to: sequence 0, ack 1, status `0x02F1` (ARMED, all four motors OK, 
 | One motor silent while armed | 50 ms | The others brake, then cut. FAULT is set | Fix it, send ARMED = 0, then ARMED = 1 |
 | All motors silent | 50 ms | Current cut. It can't brake | Same as above |
 | CAN bus-off | About 50 ms | Commands can't reach the motors. CAN retries every 100 ms | Same as above |
-| IMU fails or resets | About 100 ms | **Keeps driving.** IMU_OK becomes 0 | Restart the STM32 if it stays 0 |
+| IMU fails or resets | About 100 ms | **Keeps driving.** IMU_OK becomes 0 until the IMU is set up again by itself. Yaw then continues from the last value | Nothing |
 
 ## 8. Writing the ROS 2 side
 
@@ -452,7 +452,7 @@ After power-on, the STM32 takes about 1 second to start the IMU before it sends 
 - **A jammed wheel is not detected.** The motor keeps pushing up to the current limit.
 - **Braking may take longer than 1 second** on a heavy robot at full speed. The current is then cut while it's still moving. Raise `STOP_TIMEOUT_MS` if this happens.
 - **A disarmed robot can roll on a slope**, because the current is cut after it stops.
-- **If the IMU resets while running**, IMU_OK stays 0 until the STM32 restarts.
+- **If the IMU resets while running**, any turning until IMU_OK is 1 again is missing from the yaw.
 - **Only the climb is implemented.** The other mechanisms' flags and status fields are only reserved.
 
 ## 12. Climbing
