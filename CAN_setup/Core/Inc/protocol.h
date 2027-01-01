@@ -37,7 +37,12 @@ typedef struct {
 #define LIFT_SHIFT 8
 #define MASK_GROUND  (3u << GROUND_SHIFT)
 #define MASK_LIFT    (3u << LIFT_SHIFT)
-//spare 6 bits (10-15)
+
+//climb (BR): the Jetson sends which move to run, 1..12. See climb.h
+#define CLIMB_STEP_SHIFT 10
+#define MASK_CLIMB_STEP  (0xFu << CLIMB_STEP_SHIFT)
+#define FLAG_CLIMB_GO    (1u << 14)  // 0 = stop and hold, 1 = run that move
+//spare bit 15
 
 //state for ground
 #define GROUND_STOP 0b00  //motor off
@@ -54,7 +59,7 @@ typedef struct {
 //--------------STM TO JETSON---------------------------------------
 #define TLM_HEADER          0xA5
 #define TLM_LENGTH          40
-#define TLM_VERSION         1      // increase when the layout changes
+#define TLM_VERSION         2      // 2 = BR with climb (TR uses 1)
 
 #define TLM_OFS_VERSION     1      // uint8
 #define TLM_OFS_SEQ         2      // uint8, STM32's own counter
@@ -88,8 +93,8 @@ typedef struct {
 #define MECH_SKY_SHIFT      4
 #define MECH_GROUND_SHIFT   6
 #define MECH_MUSTIKA_SHIFT  8
-#define MECH_LIFT_SHIFT     10
-/* bits 12-15 spare */
+#define MECH_CLIMB_SHIFT      10     // state of the climb motors (values below)
+#define MECH_CLIMB_STEP_SHIFT 12     // 4 bits: last climb move that was finished, 0..12
 
 /* mechanism state values */
 #define MECH_STATE_OFF      0      // retracted / released / stopped
