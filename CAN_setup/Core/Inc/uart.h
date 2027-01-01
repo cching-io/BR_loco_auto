@@ -22,5 +22,6 @@ void     Uart_Init(UART_HandleTypeDef *huart);
 void     Uart_Task(void);
 uint8_t  Uart_GetCommand(Cmd_t *out);  // 1 = a new valid command was copied to *out
 uint32_t Uart_LastCmdTick(void);       // HAL_GetTick() of the last valid command
+void     Uart_SetMechState(uint16_t mech);  // mechanism status to send (MECH_ fields in protocol.h)
 
 #endif /* INC_UART_H_ */

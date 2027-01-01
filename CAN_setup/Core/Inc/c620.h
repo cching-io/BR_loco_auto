@@ -1,9 +1,12 @@
 /*
- * c620.h - Drive 4 RoboMaster C620 ESCs (M3508 motors) on FDCAN, STM32G474
+ * c620.h - Drive up to 8 RoboMaster C620 ESCs (M3508 motors) on FDCAN, STM32G474
  *
- * ESC IDs 1-4 (set with the button on each C620)
- *   TX: one frame, ID 0x200, carries current commands for all 4 ESCs
- *   RX: each ESC replies on 0x200 + ESC ID  ->  0x201, 0x202, 0x203, 0x204
+ * ESC IDs 1-8 (set with the button on each C620)
+ *   TX: frame 0x200 carries the currents for IDs 1-4, frame 0x1FF for IDs 5-8.
+ *       A frame is only sent once one of its IDs has been given a command.
+ *   RX: each ESC replies on 0x200 + ESC ID  ->  0x201 .. 0x208
+ *
+ * Nothing robot-specific here: IDs and the current limit are set in chassis.c/.h
  *
  * CubeMX: FDCAN1 -> "Std Filters Nbr" must be at least 1.
  *         NVIC   -> FDCAN1 interrupt 0 enabled (RX and bus-off both use it).
@@ -13,11 +16,12 @@
 
 #include "main.h"   /* pulls in stm32g4xx_hal.h */
 
-#define C620_NUM            4
-#define C620_CURRENT_MAX    4000       /* ~4.9 A test limit; hardware max is 16384 = 20 A */
-#define C620_TX_ID          0x200      /* commands for ESC IDs 1-4 */
+#define C620_NUM            8
+#define C620_CURRENT_MAX    16384      /* hardware max = 20 A; the robot's own limit is in chassis.h */
+#define C620_TX_ID_1_4      0x200      /* commands for ESC IDs 1-4 */
+#define C620_TX_ID_5_8      0x1FF      /* commands for ESC IDs 5-8 */
 #define C620_RX_ID_FIRST    0x201      /* feedback from ESC ID 1 */
-#define C620_RX_ID_LAST     0x204      /* feedback from ESC ID 4 */
+#define C620_RX_ID_LAST     0x208      /* feedback from ESC ID 8 */
 
 /* bus-off recovery */
 #define C620_BUSOFF_RETRY_MS        100   /* wait this long before each recovery attempt */
@@ -36,7 +40,7 @@ typedef struct {
 extern volatile C620_Feedback_t c620_fb[C620_NUM];  /* index 0 = ESC ID 1 */
 
 HAL_StatusTypeDef C620_Init(FDCAN_HandleTypeDef *hfdcan);
-void              C620_SetCurrent(uint8_t esc_id, int32_t current); /* esc_id 1..4 */
+void              C620_SetCurrent(uint8_t esc_id, int32_t current); /* esc_id 1..8 */
 HAL_StatusTypeDef C620_SendCurrents(void);
 
 void              C620_Task(void);          /* main loop: bus-off detection + recovery */

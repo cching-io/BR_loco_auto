@@ -15,6 +15,7 @@
 
 #define TLM_PERIOD_MS  20          // 50 Hz telemetry
 #define RX_DMA_SIZE    128         // ring buffer for incoming bytes
+#define SEQ_RESET_MS   250         // no valid command for this long -> accept any seq (sender restarted)
 
 /* ---------- state ---------- */
 static UART_HandleTypeDef *comm_uart;
@@ -38,6 +39,7 @@ static uint8_t  have_seq = 0;                   // 0 until the first valid comma
 static uint8_t  ack_seq = 0;                    // last accepted seq
 static uint8_t  bad_count = 0;                  // rejected packets (wraps at 255)
 static uint32_t last_cmd_tick = 0;
+static uint16_t mech_state = 0;                 // set by Uart_SetMechState()
 
 /* ---------- little-endian helpers ---------- */
 static void put_u16(uint8_t *p, uint16_t v)
@@ -94,7 +96,7 @@ static void Tlm_Build(uint8_t *buf)
     put_i16(&buf[TLM_OFS_YAW], BNO055_GetYaw_cdeg());
     put_i16(&buf[TLM_OFS_YAW_RATE], BNO055_GetYawRate_ddps());
     buf[TLM_OFS_MAX_TEMP] = Chassis_GetMaxTemp();
-    put_u16(&buf[TLM_OFS_MECH], 0);           // no mechanisms on this board yet
+    put_u16(&buf[TLM_OFS_MECH], mech_state);  // 0 until mechanism code sets it
     buf[TLM_OFS_BAD_COUNT] = bad_count;
 
     put_u16(&buf[TLM_OFS_CRC], Crc16(buf, TLM_OFS_CRC));   // CRC over bytes 0..37
@@ -126,7 +128,9 @@ static void Pkt_Handle(void)
         return;
     }
 
-    /* 2. Sequence: must be newer than the last accepted one */
+    /* 2. Sequence: must be newer than the last accepted one. After a silence the
+     *    Jetson has probably restarted and counts from 0 again: accept any seq. */
+    if (HAL_GetTick() - last_cmd_tick >= SEQ_RESET_MS) have_seq = 0;
     uint8_t seq = pkt[CMD_OFS_SEQ];
     if (have_seq) {
         uint8_t diff = (uint8_t)(seq - ack_seq);
@@ -212,6 +216,11 @@ uint8_t Uart_GetCommand(Cmd_t *out)
 uint32_t Uart_LastCmdTick(void)
 {
     return last_cmd_tick;
+}
+
+void Uart_SetMechState(uint16_t mech)
+{
+    mech_state = mech;
 }
 
 /* ---------- HAL callbacks (interrupts: keep them tiny) ----------

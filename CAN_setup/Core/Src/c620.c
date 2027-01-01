@@ -1,10 +1,11 @@
 /*
- * c620.c - Drive 4 RoboMaster C620 ESCs (M3508 motors) on FDCAN, STM32G474
+ * c620.c - Drive up to 8 RoboMaster C620 ESCs (M3508 motors) on FDCAN, STM32G474
  */
 #include "c620.h"
 
 static FDCAN_HandleTypeDef *c620_can;          /* which FDCAN we use */
 static int16_t c620_cmd[C620_NUM];             /* latest current commands */
+static uint8_t group_used[2];                  /* [0] IDs 1-4, [1] IDs 5-8: 1 = send this frame */
 volatile C620_Feedback_t c620_fb[C620_NUM];    /* latest feedback */
 
 static uint16_t last_angle[C620_NUM];          /* for position accumulation */
@@ -24,7 +25,7 @@ HAL_StatusTypeDef C620_Init(FDCAN_HandleTypeDef *hfdcan)
 {
     c620_can = hfdcan;
 
-    /* 1. Filter: accept only 0x201..0x204 into RX FIFO0 */
+    /* 1. Filter: accept only 0x201..0x208 into RX FIFO0 */
     FDCAN_FilterTypeDef f = {0};
     f.IdType       = FDCAN_STANDARD_ID;
     f.FilterIndex  = 0;
@@ -56,13 +57,13 @@ void C620_SetCurrent(uint8_t esc_id, int32_t current)
     if (current < -C620_CURRENT_MAX) current = -C620_CURRENT_MAX;
 
     c620_cmd[esc_id - 1] = (int16_t)current;
+    group_used[(esc_id - 1) / 4] = 1;
 }
 
-/* ---------- Pack all 4 commands into one 0x200 frame and send ---------- */
+/* ---------- Pack 4 commands per frame and send (0x200: IDs 1-4, 0x1FF: IDs 5-8) ---------- */
 HAL_StatusTypeDef C620_SendCurrents(void)
 {
     FDCAN_TxHeaderTypeDef h = {0};
-    h.Identifier          = C620_TX_ID;
     h.IdType              = FDCAN_STANDARD_ID;
     h.TxFrameType         = FDCAN_DATA_FRAME;
     h.DataLength          = FDCAN_DLC_BYTES_8;
@@ -72,18 +73,24 @@ HAL_StatusTypeDef C620_SendCurrents(void)
     h.TxEventFifoControl  = FDCAN_NO_TX_EVENTS;
     h.MessageMarker       = 0;
 
-    /* Byte layout: [ID1 hi][ID1 lo][ID2 hi][ID2 lo][ID3 hi][ID3 lo][ID4 hi][ID4 lo] */
-    uint8_t d[8];
-    for (int i = 0; i < C620_NUM; i++) {
-        uint16_t raw = (uint16_t)c620_cmd[i];
-        d[2 * i]     = (uint8_t)(raw >> 8);    /* high byte first */
-        d[2 * i + 1] = (uint8_t)(raw & 0xFF);
+    /* Don't queue if the TX FIFO has no room for every frame (e.g. bus-off / no ACK) */
+    if (HAL_FDCAN_GetTxFifoFreeLevel(c620_can) < (uint32_t)(group_used[0] + group_used[1]))
+        return HAL_BUSY;
+
+    for (int g = 0; g < 2; g++) {
+        if (!group_used[g]) continue;
+        h.Identifier = (g == 0) ? C620_TX_ID_1_4 : C620_TX_ID_5_8;
+
+        /* Byte layout: 4 x [hi][lo], lowest ESC ID first */
+        uint8_t d[8];
+        for (int i = 0; i < 4; i++) {
+            uint16_t raw = (uint16_t)c620_cmd[4 * g + i];
+            d[2 * i]     = (uint8_t)(raw >> 8);    /* high byte first */
+            d[2 * i + 1] = (uint8_t)(raw & 0xFF);
+        }
+        if (HAL_FDCAN_AddMessageToTxFifoQ(c620_can, &h, d) != HAL_OK) return HAL_ERROR;
     }
-
-    /* Don't queue if TX FIFO is full (e.g. bus-off / no ACK) */
-    if (HAL_FDCAN_GetTxFifoFreeLevel(c620_can) == 0) return HAL_BUSY;
-
-    return HAL_FDCAN_AddMessageToTxFifoQ(c620_can, &h, d);
+    return HAL_OK;
 }
 
 /* ---------- Decode one feedback frame ---------- */
