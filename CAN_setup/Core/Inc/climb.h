@@ -22,7 +22,7 @@
  * when move 1 started, so start with both fully down.
  *
  * CubeMX: FDCAN1 -> "Ext Filters Nbr" must be at least 1.
- * VESC Tool: IDs 1 and 2, CAN status messages 1, 4 and 5 on, at 50 Hz.
+ * VESC Tool: IDs 1 and 2, CAN 1M, CAN_STATUS_1_2_3_4_5 at 50 Hz (see README 13).
  */
 #ifndef INC_CLIMB_H_
 #define INC_CLIMB_H_

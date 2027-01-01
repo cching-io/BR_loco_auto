@@ -23,6 +23,7 @@ This README is for two kinds of reader:
 10. [Build, flash and first test](#10-build-flash-and-first-test)
 11. [Known limits](#11-known-limits)
 12. [Climbing](#12-climbing)
+13. [Checking the ESCs and CAN](#13-checking-the-escs-and-can)
 
 ## 1. Who does what
 
@@ -491,6 +492,153 @@ Settings are at the top of `climb.h`:
 | `CLIMB_HOLD_ON_DISARM` | 1 | 0 = let go when disarmed or the link is lost |
 | `CLIMB_BLUE_BUTTON` | 0 | 1 = test without ROS: the blue button runs the moves. **Arming, the link timeout and the ROS climb commands are then ignored** |
 
-**ESC settings (VESC Tool):** IDs 1 and 2, 1 Mbps, status messages 1, 4 and 5 on at 50 Hz. Messages 2 and 3 only add load.
+**ESC settings and fault finding:** see [section 13](#13-checking-the-escs-and-can).
 
-**CAN load (calculated):** wheels 56 to 68 %, climb 6 to 7 %, total about 61 to 75 %.
+**CAN load (calculated, not measured):** wheels 56 to 68 %, climb 8 to 10 %, total about 64 to 78 %.
+
+## 13. Checking the ESCs and CAN
+
+> **Do these checks with no weight on the climb motors**, and with a switch that cuts motor power within reach. Don't pause the debugger during a climb: the commands stop, and the ESCs let go.
+
+> **Still to be confirmed: ESC 2.** It dropped off CAN during the first 12-move run in `br-bldc-lifting`. This is believed to be fixed, but no test has confirmed it yet. Do the [ESC 2 test](#esc-2-test) before putting weight on the climb.
+
+### Which ESC has a problem?
+
+| Check | Shows | Use it for |
+|---|---|---|
+| ROS | Each wheel ESC online or not. For the climb, only "fault" | First look |
+| STM32CubeIDE, Live Expressions | Each climb ESC, and the fault number | Finding which ESC and why |
+| VESC Tool over USB | Settings and stored faults of one Flipsky, and whether it sees the other one | Settings and wiring |
+| LED on a C620 | Its ID and its own errors | Wheel ESCs |
+
+**ROS**
+
+```bash
+ros2 topic echo /climb/state
+ros2 topic echo /diagnostics
+```
+
+- `/climb/state` is the last finished move and the state, for example `3/12 holding` or `3/12 fault`.
+- In `/diagnostics`, `motors_online_FL_FR_RL_RR` is `1111` when all four wheel ESCs answer. `1011` means FR is missing.
+- `can_busoff` = True means the whole bus has a problem, not one ESC.
+- ROS doesn't show a silent Flipsky before the climb starts. Move 1 then doesn't start, and the log says `move 1 did not start: check both ESCs`.
+
+**STM32CubeIDE.** Start a debug session with the robot supported, because this resets the STM32. Let the program run, and add these to Live Expressions:
+
+| Expression | Good value |
+|---|---|
+| `esc_rx[0]` (ESC 1), `esc_rx[1]` (ESC 2) | `seen` = 7, and all three `tick` values keep going up |
+| `esc_rx[0].voltage_mV`, `esc_rx[1].voltage_mV` | Close to the battery voltage, in mV |
+| `fault` | 0. See [Climb fault numbers](#climb-fault-numbers) |
+| `busoff_count` | Stays the same |
+
+| `esc_rx[...]` shows | Meaning |
+|---|---|
+| `seen` = 0 | Nothing received since the STM32 started: power, wiring, bit rate, ID, or status messages off |
+| `seen` is not 0 or 7 | Some status messages are missing: check the CAN status setting |
+| `seen` = 7, but `tick` has stopped | The ESC was online and dropped off |
+
+**VESC Tool.** Connect USB to one Flipsky and type these in the terminal:
+
+| Command | Shows |
+|---|---|
+| `can_devs` | ESCs whose status messages arrived in the last second. **It lists the other Flipsky, not the one on USB** |
+| `can_scan` | Looks for VESC devices on the bus. C620s don't appear |
+| `faults` | Faults stored in this ESC since it was powered on |
+
+An ESC that works over USB can still have a broken CAN connection.
+
+### Flipsky settings (VESC Tool)
+
+Read the settings from each ESC first, and write them back after a change. They are stored on the ESC, so a replacement ESC needs all of them.
+
+| Setting | Value | Note |
+|---|---|---|
+| VESC ID | 1 and 2 | Must be different |
+| CAN mode | VESC | |
+| CAN baud rate | 1M | **The firmware default is 500K** |
+| CAN status messages | `CAN_STATUS_1_2_3_4_5` | **Off by default.** The STM32 uses 1, 4 and 5, but firmware 5.02 can't send 5 without 1 to 4 |
+| CAN status rate | 50 Hz | Default |
+| Timeout | 1000 ms | Default. After this long with no command, the ESC lets go |
+| Motor current limit | ESC 1: 20 A, ESC 2: 30 A | From `br-bldc-lifting`. Not read back from the ESCs again |
+
+The defaults come from the VESC 5.02 source code. Flipsky may ship different ones, and VESC Tool may name the settings slightly differently.
+
+### Wiring and the 60 ohm check
+
+1. **Turn all power off.**
+2. Measure the resistance between CAN_H and CAN_L.
+
+| Reading | Meaning |
+|---|---|
+| About 60 ohm | Correct: two 120 ohm terminations |
+| About 120 ohm | Only one termination, or a broken wire between the two ends |
+| About 40 ohm | Three terminations: one too many |
+| Close to 0 | CAN_H and CAN_L are shorted |
+| Very high | No termination, or the meter isn't on the bus |
+
+The termination belongs at the two ends of the bus only. In the planned wiring the two Flipskys are the ends, so the termination switch on all four C620s is off. **Not confirmed:** whether these Flipskys have a termination inside. The reading tells you. If it's far above 60 ohm, a 120 ohm resistor is needed at each end that has none.
+
+Also check that CAN_H goes to CAN_H, CAN_L to CAN_L, and that all boards share GND.
+
+### Climb fault numbers
+
+`fault` in Live Expressions gives the reason. ROS only shows that there is a fault.
+
+| `fault` | Meaning | Check |
+|---|---|---|
+| 1 | Move refused | An ESC is silent, turning, outside 12 to 60 V, or over 70 °C |
+| 2 | An ESC was silent for 300 ms | CAN wire and ESC power. The one whose `tick` stopped is the one |
+| 3 | An ESC restarted, position unknown | ESC power connection, battery voltage |
+| 4 | Too slow or stalled | Something is stuck, the load, the current limit |
+| 5 | Too fast | Motor settings, a slipping load |
+| 6 | Turned the wrong way | Motor direction, the load pulling it back |
+| 7 | Move took too long | As for 4 |
+| 8 | Voltage, temperature or current out of range | Battery, ESC temperature, over 39 A for 0.1 s |
+| 9 | Over 72 A, **both motors let go** | Short circuit, motor wires, something stuck |
+
+To clear a fault:
+
+- **1, 2 and 4 to 8:** fix the cause, then press R1 again. The same move continues.
+- **3 and 9:** support the robot, lower both motors fully, and reset the STM32. If ROS then shows `position lost`, run this **only with both motors fully down**:
+
+```bash
+ros2 topic pub --once /climb/command std_msgs/msg/String "{data: reset}"
+```
+
+The wheels can still drive during a climb fault, unless the CAN bus itself has failed.
+
+### ESC 2 test
+
+Keep hands away from the motors, and hold only the wires.
+
+1. Do the 60 ohm check.
+2. Power on without starting a climb. Check that `seen` = 7 and `tick` goes up for **both** ESCs.
+3. With USB on ESC 1, run `can_devs`. ESC 2 must be listed. Then swap: with USB on ESC 2, ESC 1 must be listed.
+4. Unplug the USB cable from the ESC. Arm, and press R1 once. Move 1 runs and both motors hold.
+5. Gently move the CAN wires and connectors one at a time, starting with ESC 2. Watch `/climb/state`. A break of 300 ms or more changes it to `fault`, and it stays there, so you know which wire did it. Shorter breaks don't show.
+6. Run all 12 moves, three times. ESC 2 dropped off during move 3 last time.
+
+**Pass:** no fault, and `busoff_count` didn't change. Then update the ESC 2 note at the top of this section. **Fail:** repair that wire or connector and start again.
+
+### Wheel ESCs (C620)
+
+IDs: FL = 2, FR = 1, RL = 3, RR = 4. In Live Expressions, `c620_fb[ID - 1].last_rx_tick` keeps going up when that ESC answers.
+
+| LED | Meaning |
+|---|---|
+| Green, 1 to 8 blinks | Normal. The number of blinks is the ID |
+| Orange, 1 blink | Motor is hot (125 °C or more) |
+| Orange, 2 blinks | Two C620s have the same ID |
+| Red, 1 blink | Supply voltage too high at power-on |
+| Red, 2 blinks | The three motor wires aren't connected |
+| Red, 3 blinks | No position sensor data: check the 7-pin cable |
+| Red, 4 blinks | Motor temperature is abnormal or too high |
+
+To set an ID: press SET once (the LED goes off), press it again as many times as the ID, then wait 3 seconds.
+
+### IMU
+
+`imu_ok` in `/diagnostics` should be True. If it isn't, check the SDA, SCL, 3.3 V and GND wires, and that the address is 0x29. The firmware restarts the IMU by itself after a dropout, but **this hasn't been tested on the real IMU**.
+
+Sources: [VESC firmware 5.02](https://github.com/vedderb/bldc/tree/5.02), and the RoboMaster C620 User Guide V1.01.
