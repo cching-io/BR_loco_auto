@@ -1,29 +1,26 @@
 /*
- * climb.c - BR climbing: two Flipsky (VESC) motors, 12 moves, one at a time
+ * climb.c - BR climbing: two Flipsky (VESC) motors, 6 moves, one at a time
  *
  * PART 1: ESC messages over CAN    PART 2: the moves and their safety
  */
 #include "climb.h"
 
-/* ---------- the 12 moves ----------
- * Where each motor ends, in units of CLIMB_TURNS, from where move 1 started.
- * A motor whose number doesn't change holds during that move. */
+/* ---------- the 6 moves ----------
+ * Where each motor ends: 1 = extended by CLIMB_LIFT_MM, 0 = retracted.
+ * A motor that is already there holds during that move. */
 static const int8_t MOVES[CLIMB_STEPS][2] = {
-    /* ESC 1  ESC 2 */
-    {  1,     1 },      /*  1  both +  */
-    {  1,     0 },      /*  2  ESC 2 - */
-    {  2,     1 },      /*  3  both +  */
-    {  1,     1 },      /*  4  ESC 1 - */
-    {  1,     0 },      /*  5  ESC 2 - */
-    {  2,     1 },      /*  6  both +  */
-    {  1,     1 },      /*  7  ESC 1 - */
-    {  1,     0 },      /*  8  ESC 2 - */
-    {  2,     1 },      /*  9  both +  */
-    {  1,     1 },      /* 10  ESC 1 - */
-    {  1,     0 },      /* 11  ESC 2 - */
-    {  0,     0 },      /* 12  ESC 1 -, then both let go */
+    /* B2 rear  B3 middle         before this move, the driver has... */
+    {  1,       1 },    /* 1  both out: robot goes up     stopped in front of the step */
+    {  1,       0 },    /* 2  B3 in                       driven the front wheels onto the step */
+    {  0,       0 },    /* 3  B2 in, both hold            driven the B3 wheels onto the step */
+
+    {  1,       0 },    /* 4  B2 out to the floor         backed the rear wheels past the edge */
+    {  1,       1 },    /* 5  B3 out to the floor         backed the B3 wheels past the edge */
+    {  0,       0 },    /* 6  both in: robot goes down,   backed the front wheels past the edge
+                              then both let go */
 };
-#define STROKE_TICKS    ((int32_t)(CLIMB_TURNS * CLIMB_TICKS_PER_TURN))     /* 4.5 x 42 = 189 */
+#define STROKE_TICKS    ((int32_t)(CLIMB_LIFT_MM / CLIMB_MM_PER_TICK + 0.5f))   /* 300 mm = 270 */
+_Static_assert(CLIMB_LIFT_MM <= CLIMB_TRAVEL_MAX_MM, "the lift would run off the end of its rack");
 #define TICKS_PER_S     (CLIMB_ERPM / 10)       /* erpm / 60 x 6 ticks */
 
 static const uint8_t ESC_ID[2] = { CLIMB_ESC_1, CLIMB_ESC_2 };
@@ -209,13 +206,15 @@ typedef struct {
     int8_t   dir;                   /* +1, -1, or 0 = holds during this move */
     uint8_t  arrived;
     int32_t  hold_mdeg;             /* rotor angle to hold */
+    int32_t  hold_tick;             /* position when it started holding, to notice a slip */
     uint32_t slow_since, over_since;/* 0 = not now */
 } Motor_t;
 
 static Motor_t      motor[2];
 static ClimbState_t state = CS_OFF;
 static ClimbFault_t fault = CF_NONE;
-static uint8_t      done;           /* last finished move, 0..12 */
+static uint8_t      done;           /* last finished move, 0..6 */
+static uint8_t      finished;       /* 1 = holding after a finished move, 0 = it was paused or slipped */
 static uint8_t      locked;         /* 1 = position lost or released: no more moves */
 static uint32_t     move_start, move_limit, still_since;
 
@@ -248,13 +247,19 @@ static int32_t Hall_Hold(int i)
     return best;
 }
 
+/* This motor holds from now on, where it is */
+static void Hold_Motor(int i)
+{
+    motor[i].arrived   = 1;
+    motor[i].hold_mdeg = Hall_Hold(i);
+    motor[i].hold_tick = Position(i);
+}
+
 /* Stop where we are. A motor that was already holding keeps its angle. */
 static void Hold_Here(void)
 {
-    for (int i = 0; i < 2; i++) {
-        if (!motor[i].arrived || state == CS_BRAKING) motor[i].hold_mdeg = Hall_Hold(i);
-        motor[i].arrived = 1;
-    }
+    for (int i = 0; i < 2; i++)
+        if (!motor[i].arrived || state == CS_BRAKING) Hold_Motor(i);
     state = CS_HOLDING;
 }
 
@@ -298,19 +303,21 @@ static void Start_Move(uint32_t now)
     int32_t farthest = 0;
     for (int i = 0; i < 2; i++) {
         Motor_t *m = &motor[i];
-        int32_t to   = MOVES[done][i] * STROKE_TICKS;
-        int32_t last = done ? MOVES[done - 1][i] * STROKE_TICKS : 0;
+        int32_t to = MOVES[done][i] * STROKE_TICKS;
 
+        /* From the real position, so a paused or slipped motor still ends at the right place */
         m->target     = to;
         m->from       = Position(i);
-        m->dir        = (to > last) ? 1 : (to < last) ? -1 : 0;
-        m->arrived    = (m->dir == 0);
+        m->dir        = (to - m->from > CLIMB_NEAR_TICKS) ? 1 : (m->from - to > CLIMB_NEAR_TICKS) ? -1 : 0;
         m->slow_since = m->over_since = 0;
-        if (abs32(to - last) > farthest) farthest = abs32(to - last);
+        if (m->dir) m->arrived = 0;
+        else if (state == CS_OFF || !m->arrived) Hold_Motor(i);
+        if (abs32(to - m->from) > farthest) farthest = abs32(to - m->from);
     }
     move_limit  = (uint32_t)farthest * 1000U / TICKS_PER_S * 2U + 3000U;    /* twice the time + 3 s */
     move_start  = now;
     still_since = 0;
+    finished    = 0;
     fault       = CF_NONE;
     state       = CS_MOVING;
 }
@@ -350,14 +357,23 @@ static void Check_Motor(int i, uint32_t now)
         return;
     }
 
+    /* Not while braking: the last move lets go anyway */
+    if (m->arrived && state != CS_BRAKING && abs32(Position(i) - m->hold_tick) > CLIMB_SLIP_TICKS) {
+        if (finished) {                                 /* only once: the next go repeats this move */
+            finished = 0;                               /* and drives the motor back */
+            done--;
+        }
+        Stop_Fault(fault ? fault : CF_SLIPPED);         /* keep the first reason */
+        Hold_Motor(i);
+        return;
+    }
     if (state != CS_MOVING || m->arrived) return;
 
     int32_t speed = m->dir * esc[i].erpm;
     int     check = (now - move_start > STARTUP_MS);
 
     if (m->dir * (Position(i) - m->target) >= 0) {
-        m->arrived   = 1;
-        m->hold_mdeg = Hall_Hold(i);
+        Hold_Motor(i);
     } else if (m->dir * (Position(i) - m->from) < -BACKWARDS_TICKS) {
         Stop_Fault(CF_BACKWARDS);
     } else if (check && speed > CLIMB_ERPM + SPEED_MARGIN_ERPM) {
@@ -376,7 +392,8 @@ static void Check_Move(uint32_t now)
         if (motor[0].arrived && motor[1].arrived) {
             if (done + 1 < CLIMB_STEPS) {
                 done++;
-                state = CS_HOLDING;
+                finished = 1;
+                state    = CS_HOLDING;
             } else {
                 state      = CS_BRAKING;                /* last move: brake, then let go */
                 move_start = now;
@@ -530,6 +547,13 @@ void Climb_Update(uint32_t last_cmd_tick)
 ClimbState_t Climb_GetState(void) { return state; }
 ClimbFault_t Climb_GetFault(void) { return fault; }
 uint16_t     Climb_GetStep(void)  { return done; }
+
+uint8_t Climb_IsRaised(void)
+{
+    if (state == CS_OFF)    return locked;              /* locked: position unknown, so assume raised */
+    if (state != CS_HOLDING) return 1;
+    return Position(0) > CLIMB_RAISED_TICKS || Position(1) > CLIMB_RAISED_TICKS;
+}
 
 uint16_t Climb_GetMechState(void)
 {

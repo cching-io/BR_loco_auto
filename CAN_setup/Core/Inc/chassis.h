@@ -13,7 +13,8 @@
  *   HOLDING  stopped for HOLD_DELAY   -> position PID -> speed PID
  *   FAULT    stopped after motor loss -> 0 current until disarmed
  * Link lost (no command for LINK_TIMEOUT_MS) = all targets 0 -> brake, then hold.
- * Speed limit: CHASSIS_MAX_CMS, or CHASSIS_SLOW_CMS when FLAG_SLOW is set; if a
+ * Speed limit: CHASSIS_MAX_CMS, or CHASSIS_SLOW_CMS when FLAG_SLOW is set, or less
+ * if a mechanism asks for it with Chassis_SetMaxCms(); if a
  * command is faster, all 4 wheels are scaled down together (direction kept).
  *
  * Usage:
@@ -28,19 +29,19 @@
 #include <stdint.h>
 #include "protocol.h"
 
-/* ---------- geometry (M3508 + 152 mm wheel) ----------
+/* ---------- geometry (M3508 + 100 mm wheel) ----------
  * The ONLY place cm/s and rotor rpm are linked. The Jetson works in cm/s;
  * rpm exists only inside the STM32 (PID and motor feedback). */
-#define WHEEL_DIAMETER_MM   152.0f
+#define WHEEL_DIAMETER_MM   100.0f
 #define GEAR_RATIO          (3591.0f / 187.0f)                                  // 19.203
-#define WHEEL_CIRC_CM       (3.14159265f * WHEEL_DIAMETER_MM / 10.0f)          // 47.75 cm
-#define CMS_TO_ROTOR_RPM    (60.0f * GEAR_RATIO / WHEEL_CIRC_CM)               // 24.13
-#define ROTOR_RPM_TO_CMS    (1.0f / CMS_TO_ROTOR_RPM)                          // 0.04144
-#define MM_PER_TICK         (3.14159265f * WHEEL_DIAMETER_MM / (8192.0f * GEAR_RATIO))  // 0.003035
+#define WHEEL_CIRC_CM       (3.14159265f * WHEEL_DIAMETER_MM / 10.0f)          // 31.42 cm
+#define CMS_TO_ROTOR_RPM    (60.0f * GEAR_RATIO / WHEEL_CIRC_CM)               // 36.68
+#define ROTOR_RPM_TO_CMS    (1.0f / CMS_TO_ROTOR_RPM)                          // 0.02727
+#define MM_PER_TICK         (3.14159265f * WHEEL_DIAMETER_MM / (8192.0f * GEAR_RATIO))  // 0.001997
 
 /* ---------- tuning ---------- */
-#define CHASSIS_MAX_CMS     207.0f    // normal mode: wheel speed limit, cm/s  (= ~5000 rotor rpm)
-#define CHASSIS_SLOW_CMS    83.0f     // slow mode (FLAG_SLOW set), cm/s       (= ~2000 rotor rpm)
+#define CHASSIS_MAX_CMS     136.0f    // normal mode: wheel speed limit, cm/s  (= ~5000 rotor rpm)
+#define CHASSIS_SLOW_CMS    54.0f     // slow mode (FLAG_SLOW set), cm/s       (= ~2000 rotor rpm)
 #define ACCEL_STEP_RPM      10.0f     // rotor rpm per 1 ms when speeding up
 #define DECEL_STEP_RPM      30.0f     // rotor rpm per 1 ms when slowing down (braking)
 #define LINK_TIMEOUT_MS     250       // no new command for this long -> targets 0
@@ -71,6 +72,7 @@ void    Chassis_Init(void);
 void    Chassis_Apply(const Cmd_t *c);           // main loop: new command
 void    Chassis_Task(uint32_t last_cmd_tick);    // main loop: link timeout check
 void    Chassis_Update1kHz(void);                // TIM6 interrupt: control loop
+void    Chassis_SetMaxCms(float cms);            // main loop: extra speed limit, CHASSIS_MAX_CMS = none
 
 /* for telemetry (main loop) */
 int16_t        Chassis_GetWheelCms(int i);       // measured, + = robot forward

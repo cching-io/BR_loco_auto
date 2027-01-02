@@ -22,6 +22,7 @@ static volatile uint8_t ch_armed   = 0;
 static volatile uint8_t ch_link_ok = 0;
 static volatile uint8_t ch_slow    = 0;
 static volatile float   ch_cmd_rpm[4];          // rotor rpm, motor direction
+static float            ch_max_cms = CHASSIS_MAX_CMS;   // main loop only: limit from a mechanism
 
 /* ---------- used only inside the 1 kHz loop ---------- */
 static PID_t   spd_pid[4];
@@ -112,6 +113,7 @@ void Chassis_Apply(const Cmd_t *c)
     float cms[4];
     float limit   = (c->flags & FLAG_SLOW) ? CHASSIS_SLOW_CMS : CHASSIS_MAX_CMS;
     float biggest = 0.0f;
+    if (limit > ch_max_cms) limit = ch_max_cms;
 
     for (int i = 0; i < 4; i++) {
         cms[i] = (float)c->wheel_cms[i];
@@ -133,6 +135,12 @@ void Chassis_Apply(const Cmd_t *c)
     ch_armed = (c->flags & FLAG_ARMED) ? 1 : 0;
     ch_slow  = (c->flags & FLAG_SLOW)  ? 1 : 0;
     __enable_irq();
+}
+
+/* Used from the next command on, so within 20 ms */
+void Chassis_SetMaxCms(float cms)
+{
+    ch_max_cms = cms;
 }
 
 void Chassis_Task(uint32_t last_cmd_tick)

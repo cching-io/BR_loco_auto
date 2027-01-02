@@ -76,7 +76,7 @@ All are in `CAN_setup/Core` (`Inc` for `.h`, `Src` for `.c`).
 |---|---|---|
 | `chassis.c/.h` | Robot settings, driving states, ramps, braking and hold | **Yes** |
 | `mechanism.c/.h` | Short list that calls every mechanism | **Yes** |
-| `climb.c/.h` | Climbing: settings, ESC messages, the 12 moves, safety | **Yes** |
+| `climb.c/.h` | Climbing: settings, ESC messages, the 6 moves, safety | **Yes** |
 | `protocol.h` | Exact layout of both packets | No |
 | `uart.c/.h` | Receives commands, sends telemetry | No |
 | `crc16.c/.h` | Checksum used by both packets | No |
@@ -157,9 +157,9 @@ The CRC covers every byte before it, including the header.
 | 3 | SKY | Sky mechanism | No |
 | 4 | MUSTIKA | Mustika mechanism | No |
 | 5-6 | GROUND | 0 = off, 1 = up, 2 = down, 3 = hold | No |
-| 7 | SLOW | 1 = limit wheels to 83 cm/s instead of 207 cm/s | **Yes** |
+| 7 | SLOW | 1 = limit wheels to 54 cm/s instead of 136 cm/s | **Yes** |
 | 8-9 | LIFT | 0 = off, 1 = up, 2 = down, 3 = hold | No |
-| 10-13 | CLIMB_STEP | Climb move to run, 1 to 12: always the last finished move + 1 | **Yes** |
+| 10-13 | CLIMB_STEP | Climb move to run, 1 to 6: always the last finished move + 1 | **Yes** |
 | 14 | CLIMB_GO | 1 = run that move, 0 = stop and hold. Must be 0 between moves | **Yes** |
 | 15 | Spare | Send 0 | No |
 
@@ -189,7 +189,7 @@ Sequence 1, all wheels 100 cm/s forward, ARMED:
 | Byte | Field | Type | Unit and meaning |
 |---|---|---|---|
 | 0 | Header | uint8 | Always `0xA5` |
-| 1 | Version | uint8 | Packet version, now `2`. TR's firmware sends `1` |
+| 1 | Version | uint8 | Packet version, now `3`. `2` was the older 12-move climb. TR's firmware sends `1` |
 | 2 | Sequence | uint8 | The STM32's own counter. After 255 comes 0 |
 | 3 | Ack | uint8 | Sequence number of the last accepted command (0 before the first one) |
 | 4-5 | Status | uint16 | See below |
@@ -232,15 +232,15 @@ Two bits each: 0 = off, 1 = on, 2 = moving, 3 = fault.
 |---|---|---|---|---|---|---|---|
 | Mechanism | X_EXT | Y_EXT | SKY | GROUND | MUSTIKA | CLIMB | CLIMB_STEP |
 
-CLIMB: 0 = motors off, 1 = holding, 2 = a move is running, 3 = fault (until the next move starts). CLIMB_STEP is a number, 0 to 12: the last finished move.
+CLIMB: 0 = motors off, 1 = holding, 2 = a move is running, 3 = fault (until the next move starts). CLIMB_STEP is a number, 0 to 6: the last finished move.
 
 New mechanism code sets this with `Uart_SetMechState()`, without editing `uart.c`.
 
 ### Example
 
 ```
-A5 02 00 01 F1 02 63 00 65 00 64 00 9C FF DC 05 00 00 E6 05
-00 00 D7 05 00 00 90 EE FE FF 3A EE 7B 00 23 00 00 00 99 CD
+A5 03 00 01 F1 02 63 00 65 00 64 00 9C FF DC 05 00 00 E6 05
+00 00 D7 05 00 00 90 EE FE FF 3A EE 7B 00 23 00 00 00 D2 39
 ```
 
 This decodes to: sequence 0, ack 1, status `0x02F1` (ARMED, all four motors OK, IMU OK), wheel speeds 99, 101, 100, -100 cm/s, wheel distances 1500, 1510, 1495, -70000 mm, yaw -45.50 degrees, yaw rate 12.3 degrees/s, hottest motor 35 °C, no rejected commands.
@@ -312,7 +312,7 @@ A read can return half a packet or several packets, and `0xA5` can also appear i
 1. Add new bytes to a buffer.
 2. Find `0xA5` and wait until 40 bytes are there.
 3. Check the CRC. If it's wrong, drop **one** byte and search again.
-4. If it's right, check that the version is 2, then use the packet.
+4. If it's right, check that the version is 3, then use the packet.
 
 ### Safety rules for your node
 
@@ -372,8 +372,8 @@ class TelemetryReader:
                 del self.buf[:1]          # false header: search again
                 continue
             del self.buf[:40]
-            if f[1] != 2:
-                raise RuntimeError(f'telemetry version {f[1]}, expected 2')
+            if f[1] != 3:
+                raise RuntimeError(f'telemetry version {f[1]}, expected 3')
             packets.append({
                 'seq': f[2], 'ack': f[3], 'status': f[4],
                 'wheel_cms': f[5:9], 'wheel_mm': f[9:13],
@@ -460,27 +460,34 @@ After power-on, the STM32 takes about 1 second to start the IMU before it sends 
 
 > **The climb motors are the only thing holding the robot.** It falls if the battery, an ESC or its CAN wire fails, or if the STM32 resets. Never reach under it.
 
-Two Flipsky motors run 12 moves, one at a time. The moves and motor control come from `br-bldc-lifting`, with 4.5 motor turns (189 counts) instead of 4.
+Two Flipsky motors move the two lifts. **ESC 1 = B2** (rear mecanum wheels), **ESC 2 = B3** (middle passive wheels). One 300 mm step takes 6 moves, and the driver drives between them. The motor control comes from `br-bldc-lifting`.
 
-| Move | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| ESC 1 | + | hold | + | - | hold | + | - | hold | + | - | hold | - |
-| ESC 2 | + | - | + | hold | - | + | hold | - | + | hold | - | hold |
+| Move | ESC 1 (B2) | ESC 2 (B3) | Before this move, drive |
+|---|---|---|---|
+| 1 up | out | out | To the step and stop in front of it |
+| 2 up | hold | in | Forward: front wheels on the step |
+| 3 up | in | hold | Forward: B3 wheels on the step |
+| 4 down | out | hold | Backward: rear wheels past the edge |
+| 5 down | hold | out | Backward: B3 wheels past the edge |
+| 6 down | in | in | Backward: front wheels past the edge |
 
-After moves 1 to 11 both motors hold. **After move 12 both let go**, so the robot must stand on its wheels by then. The wheels can drive at any time, also while the climb motors hold or move.
+After moves 1 to 5 both motors hold, also while driving on the step. **After move 6 both let go**, so the robot must stand on the floor by then. **There is no edge sensor: the driver decides when the robot is in the right place.**
 
-**Start with both motors fully down.** There are no limit switches: position is counted from where the motors were when move 1 started.
+The wheels can drive at any time. While a lift is out or moving, they are limited to 10 cm/s (`CLIMB_DRIVE_CMS`). After move 3 that limit stays until the front wheels have driven 400 mm forward, because the rear wheels are not on the step yet.
+
+**Start with both lifts fully retracted.** There are no limit switches: position is counted from where the motors were when move 1 started. The climb never waits: each pass of the main loop only checks the motors and sends at most one message.
 
 | What happens | Result | To continue |
 |---|---|---|
 | CLIMB_GO = 0 during a move | Stops and holds | Send GO = 1 again with the same move |
 | Disarmed, or no command for 250 ms | Stops and holds, **with the motors still powered** | Arm, GO = 0, then GO = 1 |
+| A holding motor slips 10 mm | Fault 10. Both hold, and CLIMB_STEP goes back by one | GO = 0, then 1 with CLIMB_STEP + 1: repeats that move and drives the motor back |
 | One ESC silent for 300 ms | Both stop and hold. An ESC that is really off the bus lets go by itself | Fix it, then GO = 0 and 1 |
 | Stalled, too fast or wrong way | Both stop and hold | GO = 0, then 1 |
 | Voltage outside 12 to 60 V, ESC over 70 °C, or over 39 A for 0.1 s | Both stop and hold | GO = 0, then 1 |
 | An ESC restarted | Both stop and hold. Position unknown, so no more moves | Support the robot, then reset the STM32 |
 | Over 72 A | **Both let go** | Support the robot, then reset the STM32 |
-| Move 12 finished | Both let go | Disarm and arm for a new climb |
+| Move 6 finished | Both let go | Disarm and arm for a new climb |
 
 **To turn the climb motors off during a climb, cut the motor supply.** Disarming doesn't do it.
 
@@ -488,9 +495,15 @@ Settings are at the top of `climb.h`:
 
 | Setting | Value | Meaning |
 |---|---|---|
-| `CLIMB_TURNS` | 4.5 | Motor turns per move |
+| `CLIMB_LIFT_MM` | 300 | How far both lifts extend. **Use 100 for the first tests** |
+| `CLIMB_TRAVEL_MAX_MM` | 300 | Usable rack travel. **Not measured yet.** The build fails if the lift is set higher than this |
+| `CLIMB_PINION_PCD_MM`, `CLIMB_GEAR` | 59.397, 4 | 46.65 mm of travel per motor turn |
+| `CLIMB_DRIVE_CMS` | 10 | Wheel speed limit while raised |
+| `CLIMB_SLIP_TICKS` | 9 | A holding motor that moved this much (10 mm) has slipped |
 | `CLIMB_HOLD_ON_DISARM` | 1 | 0 = let go when disarmed or the link is lost |
 | `CLIMB_BLUE_BUTTON` | 0 | 1 = test without ROS: the blue button runs the moves. **Arming, the link timeout and the ROS climb commands are then ignored** |
+
+> **A 300 mm lift on a 300 mm step leaves no clearance.** Check that the front wheels really pass over the edge.
 
 **ESC settings and fault finding:** see [section 13](#13-checking-the-escs-and-can).
 
@@ -518,7 +531,7 @@ ros2 topic echo /climb/state
 ros2 topic echo /diagnostics
 ```
 
-- `/climb/state` is the last finished move and the state, for example `3/12 holding` or `3/12 fault`.
+- `/climb/state` is the last finished move and the state, for example `3/6 holding` or `3/6 fault`.
 - In `/diagnostics`, `motors_online_FL_FR_RL_RR` is `1111` when all four wheel ESCs answer. `1011` means FR is missing.
 - `can_busoff` = True means the whole bus has a problem, not one ESC.
 - ROS doesn't show a silent Flipsky before the climb starts. Move 1 then doesn't start, and the log says `move 1 did not start: check both ESCs`.
@@ -596,11 +609,12 @@ Also check that CAN_H goes to CAN_H, CAN_L to CAN_L, and that all boards share G
 | 7 | Move took too long | As for 4 |
 | 8 | Voltage, temperature or current out of range | Battery, ESC temperature, over 39 A for 0.1 s |
 | 9 | Over 72 A, **both motors let go** | Short circuit, motor wires, something stuck |
+| 10 | A motor slipped 10 mm while holding | Load, motor current limit, belt, pinion |
 
 To clear a fault:
 
-- **1, 2 and 4 to 8:** fix the cause, then press R1 again. The same move continues.
-- **3 and 9:** support the robot, lower both motors fully, and reset the STM32. If ROS then shows `position lost`, run this **only with both motors fully down**:
+- **1, 2, 4 to 8 and 10:** fix the cause, then press R1 (moves 1 to 3) or R2 (moves 4 to 6) again. The same move continues.
+- **3 and 9:** support the robot, retract both lifts fully, and reset the STM32. If ROS then shows `position lost`, run this **only with both lifts fully retracted**:
 
 ```bash
 ros2 topic pub --once /climb/command std_msgs/msg/String "{data: reset}"
@@ -617,7 +631,7 @@ Keep hands away from the motors, and hold only the wires.
 3. With USB on ESC 1, run `can_devs`. ESC 2 must be listed. Then swap: with USB on ESC 2, ESC 1 must be listed.
 4. Unplug the USB cable from the ESC. Arm, and press R1 once. Move 1 runs and both motors hold.
 5. Gently move the CAN wires and connectors one at a time, starting with ESC 2. Watch `/climb/state`. A break of 300 ms or more changes it to `fault`, and it stays there, so you know which wire did it. Shorter breaks don't show.
-6. Run all 12 moves, three times. ESC 2 dropped off during move 3 last time.
+6. Run all 6 moves, three times. ESC 2 dropped off during move 3 last time.
 
 **Pass:** no fault, and `busoff_count` didn't change. Then update the ESC 2 note at the top of this section. **Fail:** repair that wire or connector and start again.
 
