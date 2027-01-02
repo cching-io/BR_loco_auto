@@ -19,7 +19,7 @@ static const int8_t MOVES[CLIMB_STEPS][2] = {
     {  0,       0 },    /* 6  both in: robot goes down,   backed the front wheels past the edge
                               then both let go */
 };
-#define STROKE_TICKS    ((int32_t)(CLIMB_LIFT_MM / CLIMB_MM_PER_TICK + 0.5f))   /* 300 mm = 270 */
+#define STROKE_TICKS    ((int32_t)(CLIMB_LIFT_MM / CLIMB_MM_PER_TICK + 0.5f))   /* 100 mm = 90, 300 mm = 270 */
 _Static_assert(CLIMB_LIFT_MM <= CLIMB_TRAVEL_MAX_MM, "the lift would run off the end of its rack");
 #define TICKS_PER_S     (CLIMB_ERPM / 10)       /* erpm / 60 x 6 ticks */
 

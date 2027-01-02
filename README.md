@@ -495,7 +495,7 @@ Settings are at the top of `climb.h`:
 
 | Setting | Value | Meaning |
 |---|---|---|
-| `CLIMB_LIFT_MM` | 300 | How far both lifts extend. **Use 100 for the first tests** |
+| `CLIMB_LIFT_MM` | 100 | How far both lifts extend. **100 is for the bench test. The real step needs at least 300** |
 | `CLIMB_TRAVEL_MAX_MM` | 300 | Usable rack travel. **Not measured yet.** The build fails if the lift is set higher than this |
 | `CLIMB_PINION_PCD_MM`, `CLIMB_GEAR` | 59.397, 4 | 46.65 mm of travel per motor turn |
 | `CLIMB_DRIVE_CMS` | 10 | Wheel speed limit while raised |

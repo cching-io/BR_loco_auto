@@ -36,7 +36,7 @@
 #include "protocol.h"
 
 /* ---------- settings ---------- */
-#define CLIMB_LIFT_MM           300.0f  // how far B2 and B3 extend. Use 100 for the first tests
+#define CLIMB_LIFT_MM           100.0f  // how far B2 and B3 extend. 100 = bench test, 300 = the real step
 #define CLIMB_TRAVEL_MAX_MM     300.0f  // usable rack travel: MEASURE IT, stop to stop, with the pinion fully meshed
 #define CLIMB_PINION_PCD_MM     59.397f // 14 teeth, normal module 3, helix 45 deg
 #define CLIMB_GEAR              4.0f    // 20T -> 80T belt
